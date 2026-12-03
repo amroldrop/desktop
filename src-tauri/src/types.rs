@@ -1,0 +1,290 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LifecycleState {
+    Disconnected,
+    HotspotStarting,
+    HotspotReady,
+    ServerStarting,
+    WaitingForPairing,
+    Pairing,
+    Connected,
+    Transferring,
+    ConnectionLost,
+    Reconnecting,
+    SessionExpired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HotspotOperationalState {
+    Unavailable,
+    Off,
+    Starting,
+    Active,
+    Stopping,
+    Error,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotspotStatus {
+    pub state: HotspotOperationalState,
+    pub is_available: bool,
+    pub is_enabled: bool,
+    pub can_start_programmatically: bool,
+    pub ssid: Option<String>,
+    pub passphrase: Option<String>,
+    pub max_client_count: Option<u32>,
+    pub client_count: Option<u32>,
+    pub tethering_operational_state: String,
+    pub capability_status: String,
+    pub message: String,
+    pub manual_instructions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkInterfaceInfo {
+    pub name: String,
+    pub description: String,
+    pub adapter_type: String,
+    pub ipv4: String,
+    pub prefix_length: u8,
+    pub is_hotspot_likely: bool,
+    pub is_wifi: bool,
+    pub is_up: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FirewallStatus {
+    Ok,
+    Warning,
+    Blocked,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkDiagnostics {
+    pub interfaces: Vec<NetworkInterfaceInfo>,
+    pub selected_host: Option<String>,
+    pub port_bindable: bool,
+    pub firewall_status: FirewallStatus,
+    pub firewall_message: String,
+    pub reachability_hints: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerStatus {
+    pub running: bool,
+    pub host: Option<String>,
+    pub port: u16,
+    pub fingerprint: Option<String>,
+    pub started_at: Option<u64>,
+    pub error: Option<String>,
+}
+
+/// Canonical QR payload JSON encoded into the QR code (snake_case as specified by DropLink v1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QrPayload {
+    pub version: u32,
+    pub host: String,
+    pub port: u16,
+    pub session_id: String,
+    pub token: String,
+    pub fingerprint: String,
+    pub device_name: String,
+    pub expires_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PairingSessionInfo {
+    pub session_id: String,
+    pub token: String,
+    pub host: String,
+    pub port: u16,
+    pub fingerprint: String,
+    pub device_name: String,
+    pub expires_at: u64,
+    pub qr_payload_json: String,
+    pub qr_svg: String,
+    pub qr_svg_data_uri: String,
+}
+
+/// Persisted trusted device record (contains sensitive secrets; never sent directly to UI/API).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustedDeviceRecord {
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub auth_token: String,
+    pub reconnect_secret: String,
+    pub paired_at: u64,
+    pub last_seen_at: u64,
+}
+
+/// Safe public representation of a trusted device for Tauri UI (camelCase).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedDeviceInfo {
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub paired_at: u64,
+    pub last_seen_at: u64,
+    pub is_connected: bool,
+}
+
+/// Safe public representation of a trusted device for HTTP/WS API (snake_case).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiDeviceInfo {
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: String,
+    pub paired_at: u64,
+    pub last_seen_at: u64,
+    pub is_connected: bool,
+}
+
+impl From<&TrustedDeviceInfo> for ApiDeviceInfo {
+    fn from(v: &TrustedDeviceInfo) -> Self {
+        Self {
+            device_id: v.device_id.clone(),
+            device_name: v.device_name.clone(),
+            platform: v.platform.clone(),
+            paired_at: v.paired_at,
+            last_seen_at: v.last_seen_at,
+            is_connected: v.is_connected,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiTransferDirection {
+    /// Android -> Windows
+    Upload,
+    /// Windows -> Android
+    Download,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopTransferDirection {
+    /// Windows -> Android
+    Send,
+    /// Android -> Windows
+    Receive,
+}
+
+impl From<ApiTransferDirection> for DesktopTransferDirection {
+    fn from(value: ApiTransferDirection) -> Self {
+        match value {
+            ApiTransferDirection::Upload => DesktopTransferDirection::Receive,
+            ApiTransferDirection::Download => DesktopTransferDirection::Send,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferStatus {
+    Pending,
+    Transferring,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// HTTP/WS API transfer item (snake_case).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TransferItem {
+    pub transfer_id: String,
+    pub file_name: String,
+    pub file_size: u64,
+    pub bytes_transferred: u64,
+    pub mime_type: String,
+    pub direction: ApiTransferDirection,
+    pub status: TransferStatus,
+    pub sha256: Option<String>,
+    pub sha256_verified: bool,
+    pub speed_bytes_per_sec: f64,
+    pub eta_seconds: Option<u64>,
+    pub supports_range: bool,
+    pub error_message: Option<String>,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+/// Tauri IPC transfer DTO (camelCase).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferDto {
+    pub transfer_id: String,
+    pub file_name: String,
+    pub file_size: u64,
+    pub bytes_transferred: u64,
+    pub mime_type: String,
+    pub direction: DesktopTransferDirection,
+    pub status: TransferStatus,
+    pub sha256: Option<String>,
+    pub sha256_verified: bool,
+    pub speed_bytes_per_sec: f64,
+    pub eta_seconds: Option<u64>,
+    pub supports_range: bool,
+    pub local_path: Option<String>,
+    pub error_message: Option<String>,
+    pub created_at: u64,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    Light,
+    Dark,
+    System,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub destination_dir: String,
+    pub max_file_size_bytes: u64,
+    pub port: u16,
+    pub device_name: String,
+    pub theme: ThemeMode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppStateSnapshot {
+    pub lifecycle_state: LifecycleState,
+    pub hotspot: HotspotStatus,
+    pub network: NetworkDiagnostics,
+    pub server: ServerStatus,
+    pub session: Option<PairingSessionInfo>,
+    pub connected_device: Option<TrustedDeviceInfo>,
+    pub trusted_devices: Vec<TrustedDeviceInfo>,
+    pub transfers: Vec<TransferDto>,
+    pub settings: AppSettings,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WsEventEnvelope {
+    pub event: String,
+    pub timestamp: u64,
+    pub data: serde_json::Value,
+}
+
+pub fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
