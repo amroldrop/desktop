@@ -1,6 +1,6 @@
 [package]
 name = "droplink"
-version = "0.1.0"
+version = "0.2.1"
 description = "DropLink — Offline private file transfer between Windows and Android over Windows Mobile Hotspot"
 authors = ["DropLink"]
 edition = "2021"
