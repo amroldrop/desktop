@@ -306,4 +306,123 @@ describe("DashboardPage", () => {
     await user.click(screen.getByRole("button", { name: /Regenerate QR/i }));
     expect(invokeMock).toHaveBeenCalledWith("regenerate_pairing_session");
   });
+
+  it("supports folder queueing, history search, pause/resume, and ecosystem actions", async () => {
+    const activeTransfer: TransferDto = {
+      transferId: "t-active",
+      fileName: "dataset.tar",
+      fileSize: 1024 * 1024,
+      bytesTransferred: 256 * 1024,
+      mimeType: "application/x-tar",
+      direction: "send",
+      status: "transferring",
+      sha256: null,
+      sha256Verified: false,
+      speedBytesPerSec: 1024 * 1024,
+      etaSeconds: 1,
+      supportsRange: true,
+      localPath: "C:\\dataset.tar",
+      errorMessage: null,
+      createdAt: 1700000010,
+      updatedAt: 1700000011,
+    };
+    const pausedTransfer: TransferDto = {
+      transferId: "t-paused",
+      fileName: "notes.txt",
+      fileSize: 4096,
+      bytesTransferred: 1024,
+      mimeType: "text/plain",
+      direction: "receive",
+      status: "paused",
+      sha256: null,
+      sha256Verified: false,
+      speedBytesPerSec: 0,
+      etaSeconds: null,
+      supportsRange: true,
+      localPath: "C:\\Downloads\\notes.txt",
+      errorMessage: null,
+      createdAt: 1700000005,
+      updatedAt: 1700000006,
+    };
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_app_state") {
+        return buildSnapshot({
+          lifecycleState: "connected",
+          connectedDevice: {
+            deviceId: "dev-1",
+            deviceName: "Pixel 8",
+            platform: "android",
+            pairedAt: 1700000000,
+            lastSeenAt: 1700000010,
+            isConnected: true,
+          },
+          transfers: [activeTransfer, pausedTransfer],
+        });
+      }
+      if (cmd === "pause_transfer") {
+        return { ...activeTransfer, status: "paused", speedBytesPerSec: 0 };
+      }
+      if (cmd === "resume_transfer") {
+        return { ...pausedTransfer, status: "pending" };
+      }
+      if (cmd === "queue_files") {
+        return [];
+      }
+      if (cmd === "share_link_to_devices") {
+        return {
+          linkId: "link-1",
+          url: "https://amroldrop.github.io/web-ui/",
+          title: null,
+          sourceDevice: "Workstation",
+          createdAt: 1700000020,
+        };
+      }
+      if (cmd === "export_diagnostics_report") {
+        return '{"ok":true}';
+      }
+      return {};
+    });
+
+    openDialogMock.mockResolvedValue(["C:\\Users\\Test\\Photos"]);
+
+    render(<DashboardPage />);
+    expect(await screen.findByText("dataset.tar")).toBeInTheDocument();
+    expect(screen.getByText("notes.txt")).toBeInTheDocument();
+
+    const user = userEvent.setup();
+
+    // Pause active transfer & Resume paused transfer
+    await user.click(screen.getByRole("button", { name: /Pause/i }));
+    expect(invokeMock).toHaveBeenCalledWith("pause_transfer", { transferId: "t-active" });
+
+    const resumeButtons = await screen.findAllByRole("button", { name: /Resume/i });
+    await user.click(resumeButtons[resumeButtons.length - 1]);
+    expect(invokeMock).toHaveBeenCalledWith("resume_transfer", { transferId: "t-paused" });
+
+    // Send Folder
+    await user.click(screen.getByRole("button", { name: /Send Folder/i }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("queue_files", { paths: ["C:\\Users\\Test\\Photos"] });
+    });
+
+    // History search
+    const searchInput = screen.getByPlaceholderText(/Search transfer history/i);
+    await user.type(searchInput, "notes");
+    expect(screen.getByText("notes.txt")).toBeInTheDocument();
+    expect(screen.queryByText("dataset.tar")).not.toBeInTheDocument();
+
+    // Share Link & Diagnostics
+    const linkInput = screen.getByPlaceholderText(/share link with Android/i);
+    await user.type(linkInput, "https://amroldrop.github.io/web-ui/");
+    const form = linkInput.closest("form")!;
+    await user.click(within(form).getByRole("button", { name: /Send/i }));
+    expect(invokeMock).toHaveBeenCalledWith("share_link_to_devices", {
+      url: "https://amroldrop.github.io/web-ui/",
+      title: null,
+    });
+
+    await user.click(screen.getByRole("button", { name: /Export Diagnostics/i }));
+    expect(invokeMock).toHaveBeenCalledWith("export_diagnostics_report");
+  });
 });
