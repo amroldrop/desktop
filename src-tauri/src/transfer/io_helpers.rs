@@ -1,10 +1,9 @@
+use std::io::Read;
 use std::path::{Path, PathBuf};
-
-use sha2::{Digest, Sha256};
-use tokio::io::AsyncReadExt;
+use std::time::{Duration, SystemTime};
 
 use crate::error::DropLinkError;
-use crate::security::allocate_unique_paths;
+use crate::security::{allocate_unique_paths, Sha256Hasher};
 
 /// Bounded 256 KiB buffer size for all streaming file reads, writes, and hashing
 /// (benchmarked ~18% faster than 64 KiB for disk+SHA-256 while keeping L2 cache hot).
@@ -88,21 +87,63 @@ pub fn unique_destination_path(
     allocate_unique_paths(dest_dir, raw_filename)
 }
 
-/// Computes lowercase hex SHA-256 of a file using bounded 64 KiB streaming reads.
+/// Computes lowercase hex SHA-256 of a file using bounded streaming reads on a dedicated
+/// blocking I/O thread (eliminating per-chunk Tokio fs buffer copies) and hardware-accelerated SHA-256.
 pub async fn compute_file_sha256_streaming(path: &Path) -> Result<String, DropLinkError> {
-    let mut file = tokio::fs::File::open(path).await?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
+    let owned_path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || -> Result<String, DropLinkError> {
+        let mut file = std::fs::File::open(&owned_path)?;
+        let mut hasher = Sha256Hasher::new();
+        let mut buf = vec![0u8; STREAM_CHUNK_SIZE];
 
-    loop {
-        let n = file.read(&mut buf).await?;
-        if n == 0 {
-            break;
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
         }
-        hasher.update(&buf[..n]);
-    }
 
-    Ok(hex::encode(hasher.finalize()))
+        Ok(hasher.finalize_hex())
+    })
+    .await
+    .map_err(|e| DropLinkError::Internal(format!("SHA-256 worker failed: {e}")))?
+}
+
+/// Safely removes abandoned `.part` temporary files older than `max_age` in `dest_dir`.
+pub async fn cleanup_stale_part_files(dest_dir: PathBuf, max_age: Duration) -> usize {
+    tokio::task::spawn_blocking(move || {
+        let Ok(entries) = std::fs::read_dir(&dest_dir) else {
+            return 0;
+        };
+        let now = SystemTime::now();
+        let mut removed = 0usize;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_part = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("part"))
+                .unwrap_or(false);
+            if !is_part || !path.is_file() {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            if let Ok(age) = now.duration_since(modified) {
+                if age >= max_age && std::fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+        removed
+    })
+    .await
+    .unwrap_or(0)
 }
 
 /// Parses an HTTP `Range` header (`bytes=start-end`, `bytes=start-`, or `bytes=-suffix`).

@@ -5,13 +5,12 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
 use std::time::Instant;
 
-use droplink_lib::security::sha256_hex;
+use droplink_lib::security::{sha256_hex, Sha256Hasher};
 use droplink_lib::storage::StorageManager;
 use droplink_lib::types::{AppSettings, ThemeMode};
 use droplink_lib::AppState;
 use futures_util::stream;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
 
 #[cfg(windows)]
@@ -64,7 +63,7 @@ fn process_working_set_mb() -> (f64, f64) {
 fn create_patterned_file(path: &Path, total_bytes: usize) -> String {
     let mut file = std::fs::File::create(path).expect("create bench file");
     let block: Vec<u8> = (0..1024 * 1024).map(|i| ((i * 37 + 13) % 251) as u8).collect();
-    let mut hasher = Sha256::new();
+    let mut hasher = Sha256Hasher::new();
     let mut remaining = total_bytes;
     while remaining > 0 {
         let n = remaining.min(block.len());
@@ -73,7 +72,7 @@ fn create_patterned_file(path: &Path, total_bytes: usize) -> String {
         remaining -= n;
     }
     file.flush().expect("flush bench file");
-    hex::encode(hasher.finalize())
+    hasher.finalize_hex()
 }
 
 async fn bench_chunk_size_disk_and_hash(path: &Path, out_path: &Path, chunk_size: usize) -> (f64, f64) {
@@ -85,7 +84,7 @@ async fn bench_chunk_size_disk_and_hash(path: &Path, out_path: &Path, chunk_size
     let mut reader = tokio::fs::File::open(path).await.unwrap();
     let out_file = tokio::fs::File::create(out_path).await.unwrap();
     let mut writer = BufWriter::with_capacity(chunk_size, out_file);
-    let mut hasher = Sha256::new();
+    let mut hasher = Sha256Hasher::new();
     let mut buf = vec![0u8; chunk_size];
     loop {
         let n = reader.read(&mut buf).await.unwrap();
@@ -96,7 +95,7 @@ async fn bench_chunk_size_disk_and_hash(path: &Path, out_path: &Path, chunk_size
         hasher.update(&buf[..n]);
     }
     writer.flush().await.unwrap();
-    let _digest = hex::encode(hasher.finalize());
+    let _digest = hasher.finalize_hex();
     let with_hash_secs = t0.elapsed().as_secs_f64().max(0.0001);
 
     // Measure streaming file read + buffered write WITHOUT SHA-256 (to isolate hash overhead)
@@ -182,7 +181,7 @@ async fn run_tls_transfer_bench(
         .await
         .unwrap();
     assert_eq!(dl_resp.status(), 200);
-    let mut dl_hasher = Sha256::new();
+    let mut dl_hasher = Sha256Hasher::new();
     let mut dl_bytes: u64 = 0;
     while let Some(chunk) = dl_resp.chunk().await.unwrap() {
         dl_hasher.update(&chunk);
@@ -190,7 +189,7 @@ async fn run_tls_transfer_bench(
     }
     let dl_secs = t_dl.elapsed().as_secs_f64().max(0.0001);
     assert_eq!(dl_bytes, file_size);
-    assert_eq!(hex::encode(dl_hasher.finalize()), expected_sha);
+    assert_eq!(dl_hasher.finalize_hex(), expected_sha);
 
     let mb = file_size as f64 / (1024.0 * 1024.0);
     (mb / up_secs, mb / dl_secs)

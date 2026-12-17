@@ -8,7 +8,7 @@ use axum::http::request::Parts;
 use axum_server::tls_rustls::RustlsConfig;
 use rand::RngCore;
 use rcgen::{CertificateParams, DnType, KeyPair, SanType, PKCS_ECDSA_P256_SHA256};
-use sha2::{Digest, Sha256};
+use ring::digest::{Context, SHA256};
 use subtle::ConstantTimeEq;
 
 use crate::error::DropLinkError;
@@ -100,10 +100,38 @@ impl TlsIdentity {
     }
 }
 
+/// Incremental hardware-accelerated SHA-256 hasher backed by `ring` (SHA-NI / AVX2 / NEON).
+pub struct Sha256Hasher {
+    ctx: Context,
+}
+
+impl Default for Sha256Hasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sha256Hasher {
+    #[inline]
+    pub fn new() -> Self {
+        Self {
+            ctx: Context::new(&SHA256),
+        }
+    }
+
+    #[inline]
+    pub fn update(&mut self, data: &[u8]) {
+        self.ctx.update(data);
+    }
+
+    #[inline]
+    pub fn finalize_hex(self) -> String {
+        hex::encode(self.ctx.finish().as_ref())
+    }
+}
+
 pub fn sha256_hex(data: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(data);
-    hex::encode(hasher.finalize())
+    hex::encode(ring::digest::digest(&SHA256, data).as_ref())
 }
 
 pub fn generate_random_hex(num_bytes: usize) -> String {

@@ -5,15 +5,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
+use bytes::BytesMut;
 use futures_util::{stream, Stream, StreamExt};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::DropLinkError;
 use crate::events::EventHub;
-use crate::security::constant_time_eq;
+use crate::security::{constant_time_eq, Sha256Hasher};
 use crate::types::{now_unix_secs, TransferItem, TransferStatus};
 
 use super::io_helpers::{
@@ -237,7 +237,7 @@ where
     }
 
     let mut writer = BufWriter::with_capacity(STREAM_CHUNK_SIZE, file);
-    let mut hasher = if offset == 0 { Some(Sha256::new()) } else { None };
+    let mut hasher = if offset == 0 { Some(Sha256Hasher::new()) } else { None };
     let mut total_written = offset;
     let mut tracker = ProgressTracker::new(offset, declared_size);
 
@@ -328,7 +328,7 @@ where
 
     writer.flush().await?;
     let file = writer.into_inner();
-    file.sync_all().await?;
+    file.sync_data().await?;
     drop(file);
 
     if declared_size > 0 && total_written != declared_size {
@@ -340,7 +340,7 @@ where
     }
 
     let actual_sha = match hasher {
-        Some(h) => hex::encode(h.finalize()),
+        Some(h) => h.finalize_hex(),
         None => compute_file_sha256_streaming(&part_path).await?,
     };
 
@@ -401,11 +401,11 @@ where
 
 struct DownloadStreamState {
     file: tokio::fs::File,
-    buf: Vec<u8>,
+    buf: BytesMut,
     remaining: u64,
     bytes_sent_total: u64,
     total_size: u64,
-    full_file_hasher: Option<Sha256>,
+    full_file_hasher: Option<Sha256Hasher>,
     tracker: ProgressTracker,
     record: Arc<RwLock<TransferRecord>>,
     events: Arc<EventHub>,
@@ -441,7 +441,7 @@ async fn complete_download(state: &mut DownloadStreamState) {
     let computed_sha = state
         .full_file_hasher
         .take()
-        .map(|h| hex::encode(h.finalize()));
+        .map(|h| h.finalize_hex());
     let (speed, _) = state.tracker.metrics(state.bytes_sent_total);
 
     let (dto, api) = {
@@ -503,14 +503,14 @@ pub async fn build_download_stream(
     };
 
     let full_file_hasher = if start == 0 && len == total_size && needs_hash {
-        Some(Sha256::new())
+        Some(Sha256Hasher::new())
     } else {
         None
     };
 
     let state = DownloadStreamState {
         file,
-        buf: vec![0u8; STREAM_CHUNK_SIZE],
+        buf: BytesMut::with_capacity(STREAM_CHUNK_SIZE),
         remaining: len,
         bytes_sent_total: start,
         total_size,
@@ -538,6 +538,9 @@ pub async fn build_download_stream(
         }
 
         let to_read = (st.remaining as usize).min(STREAM_CHUNK_SIZE);
+        if st.buf.capacity() < to_read {
+            st.buf.reserve(to_read - st.buf.capacity());
+        }
         let read_res = tokio::select! {
             biased;
             _ = st.cancel_token.cancelled() => {
@@ -546,7 +549,7 @@ pub async fn build_download_stream(
                 let err = std::io::Error::new(std::io::ErrorKind::Interrupted, "Transfer cancelled");
                 return Some((Err(err), st));
             }
-            r = st.file.read(&mut st.buf[..to_read]) => r,
+            r = st.file.read_buf(&mut st.buf) => r,
         };
 
         match read_res {
@@ -561,12 +564,13 @@ pub async fn build_download_stream(
                 Some((Err(err), st))
             }
             Ok(n) => {
-                let chunk = Bytes::copy_from_slice(&st.buf[..n]);
+                let take_len = n.min(to_read);
+                let chunk = st.buf.split_to(take_len).freeze();
                 if let Some(ref mut h) = st.full_file_hasher {
                     h.update(&chunk);
                 }
-                st.remaining -= n as u64;
-                st.bytes_sent_total += n as u64;
+                st.remaining -= take_len as u64;
+                st.bytes_sent_total += take_len as u64;
 
                 if st.remaining == 0 {
                     complete_download(&mut st).await;

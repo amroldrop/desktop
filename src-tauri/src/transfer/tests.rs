@@ -3,18 +3,16 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use futures_util::{stream, StreamExt};
-use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 use super::*;
 use crate::error::DropLinkError;
 use crate::events::EventHub;
+use crate::security::sha256_hex;
 use crate::types::{ApiTransferDirection, TransferStatus};
 
 fn sha256_of(data: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(data);
-    hex::encode(h.finalize())
+    sha256_hex(data)
 }
 
 fn make_manager(dir: &TempDir) -> TransferManager {
