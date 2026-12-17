@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { AlertCircle, X } from "lucide-react";
 import { ConnectedDeviceCard } from "../components/ConnectedDeviceCard";
 import { ConnectionStrip } from "../components/ConnectionStrip";
+import { EcosystemPanel } from "../components/EcosystemPanel";
 import { Header } from "../components/Header";
 import { PairingHero } from "../components/PairingHero";
 import { SettingsModal } from "../components/SettingsModal";
@@ -27,12 +28,21 @@ export const DashboardPage: React.FC = () => {
     disconnectDevice,
     revokeDevice,
     selectAndQueueFiles,
+    selectAndQueueFolder,
     cancelTransfer,
+    pauseTransfer,
+    resumeTransfer,
+    prioritizeTransfer,
     retryTransfer,
     removeTransfer,
     clearCompleted,
     openFileLocation,
     saveSettings,
+    syncClipboard,
+    applyReceivedClipboard,
+    shareLink,
+    regenerateWebReceiverPin,
+    exportDiagnosticsReport,
   } = useDropLink();
 
   const { theme, resolvedTheme, setTheme, toggleTheme } = useTheme(state?.settings.theme);
@@ -148,11 +158,30 @@ export const DashboardPage: React.FC = () => {
           isConnected={Boolean(isConnected)}
           busyAction={busyAction}
           onSelectFiles={() => void selectAndQueueFiles()}
+          onSelectFolder={() => void selectAndQueueFolder()}
           onCancelTransfer={(id) => void cancelTransfer(id)}
+          onPauseTransfer={(id) => void pauseTransfer(id)}
+          onResumeTransfer={(id) => void resumeTransfer(id)}
+          onPrioritizeTransfer={(id) => void prioritizeTransfer(id)}
           onRetryTransfer={(id) => void retryTransfer(id)}
           onRemoveTransfer={(id) => void removeTransfer(id)}
           onClearCompleted={() => void clearCompleted()}
           onOpenFileLocation={(path) => void openFileLocation(path)}
+        />
+
+        <EcosystemPanel
+          clipboardEnabled={Boolean(state.settings.clipboardSyncEnabled)}
+          clipboard={state.clipboard ?? null}
+          sharedLinks={state.sharedLinks ?? []}
+          webReceiver={
+            state.webReceiver ?? { enabled: false, url: null, pin: null }
+          }
+          busyAction={busyAction}
+          onSyncClipboard={syncClipboard}
+          onApplyClipboard={applyReceivedClipboard}
+          onShareLink={shareLink}
+          onRegenerateWebPin={regenerateWebReceiverPin}
+          onExportDiagnostics={exportDiagnosticsReport}
         />
       </main>
 

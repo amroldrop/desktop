@@ -95,25 +95,34 @@ export type TransferDirection = "send" | "receive";
 export type TransferStatus =
   | "pending"
   | "transferring"
+  | "paused"
   | "completed"
   | "failed"
   | "cancelled";
 
+export type CollisionPolicy = "rename" | "skip" | "overwrite";
+
 export interface TransferDto {
   transferId: string;
   fileName: string;
+  relativePath?: string | null;
+  batchId?: string | null;
   fileSize: number;
   bytesTransferred: number;
   mimeType: string | null;
   direction: TransferDirection;
   status: TransferStatus;
+  priority?: number;
   sha256: string | null;
   sha256Verified: boolean;
   speedBytesPerSec: number;
+  averageSpeedBytesPerSec?: number;
   etaSeconds: number | null;
   supportsRange: boolean;
   localPath: string | null;
   errorMessage: string | null;
+  startedAt?: number | null;
+  completedAt?: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -124,6 +133,39 @@ export interface AppSettings {
   port: number;
   deviceName: string;
   theme: ThemeMode;
+  clipboardSyncEnabled?: boolean;
+  notificationsEnabled?: boolean;
+  webReceiverEnabled?: boolean;
+  collisionPolicy?: CollisionPolicy;
+}
+
+export interface ClipboardEntry {
+  text: string;
+  sourceDevice: string;
+  updatedAt: number;
+}
+
+export interface SharedLinkEntry {
+  linkId: string;
+  url: string;
+  title?: string | null;
+  sourceDevice: string;
+  createdAt: number;
+}
+
+export interface WebReceiverStatus {
+  enabled: boolean;
+  url: string | null;
+  pin: string | null;
+}
+
+export interface FolderSyncRule {
+  ruleId: string;
+  localDir: string;
+  remoteLabel: string;
+  direction: string;
+  enabled: boolean;
+  lastSyncAt: number | null;
 }
 
 export interface AppStateSnapshot {
@@ -136,6 +178,10 @@ export interface AppStateSnapshot {
   trustedDevices: TrustedDeviceInfo[];
   transfers: TransferDto[];
   settings: AppSettings;
+  clipboard?: ClipboardEntry | null;
+  sharedLinks?: SharedLinkEntry[];
+  webReceiver?: WebReceiverStatus;
+  syncRules?: FolderSyncRule[];
 }
 
 export interface StateChangedEvent {

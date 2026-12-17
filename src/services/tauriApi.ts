@@ -5,15 +5,19 @@ import { open } from "@tauri-apps/plugin-dialog";
 import type {
   AppSettings,
   AppStateSnapshot,
+  ClipboardEntry,
   DeviceDisconnectedEvent,
+  FolderSyncRule,
   HotspotStatus,
   NetworkDiagnostics,
   PairingSessionInfo,
   ServerErrorEvent,
   ServerStatus,
+  SharedLinkEntry,
   StateChangedEvent,
   TransferDto,
   TrustedDeviceInfo,
+  WebReceiverStatus,
 } from "../types/droplink";
 
 export const TAURI_EVENTS = {
@@ -24,6 +28,8 @@ export const TAURI_EVENTS = {
   DEVICE_DISCONNECTED: "droplink://device-disconnected",
   TRANSFER_UPDATED: "droplink://transfer-updated",
   SERVER_ERROR: "droplink://server-error",
+  CLIPBOARD_UPDATED: "droplink://clipboard-updated",
+  LINK_SHARED: "droplink://link-shared",
 } as const;
 
 export function isTauriRuntime(): boolean {
@@ -98,6 +104,18 @@ export const tauriApi = {
     return invoke<TransferDto>("retry_transfer", { transferId });
   },
 
+  pauseTransfer(transferId: string): Promise<TransferDto> {
+    return invoke<TransferDto>("pause_transfer", { transferId });
+  },
+
+  resumeTransfer(transferId: string): Promise<TransferDto> {
+    return invoke<TransferDto>("resume_transfer", { transferId });
+  },
+
+  prioritizeTransfer(transferId: string): Promise<TransferDto> {
+    return invoke<TransferDto>("prioritize_transfer", { transferId });
+  },
+
   removeTransfer(transferId: string): Promise<void> {
     return invoke<void>("remove_transfer", { transferId });
   },
@@ -118,11 +136,45 @@ export const tauriApi = {
     return invoke<void>("open_file_location", { path });
   },
 
+  syncClipboardToDevices(text?: string): Promise<ClipboardEntry> {
+    return invoke<ClipboardEntry>("sync_clipboard_to_devices", { text: text ?? null });
+  },
+
+  applyReceivedClipboard(): Promise<void> {
+    return invoke<void>("apply_received_clipboard");
+  },
+
+  shareLinkToDevices(url: string, title?: string): Promise<SharedLinkEntry> {
+    return invoke<SharedLinkEntry>("share_link_to_devices", { url, title: title ?? null });
+  },
+
+  regenerateWebReceiverPin(): Promise<WebReceiverStatus> {
+    return invoke<WebReceiverStatus>("regenerate_web_receiver_pin");
+  },
+
+  saveSyncRules(rules: FolderSyncRule[]): Promise<FolderSyncRule[]> {
+    return invoke<FolderSyncRule[]>("save_sync_rules", { rules });
+  },
+
+  exportDiagnosticsReport(): Promise<string> {
+    return invoke<string>("export_diagnostics_report");
+  },
+
   async pickFiles(): Promise<string[]> {
     const selected = await open({
       multiple: true,
       directory: false,
       title: "Select files to send to Android",
+    });
+    if (!selected) return [];
+    return Array.isArray(selected) ? selected : [selected];
+  },
+
+  async pickFolder(): Promise<string[]> {
+    const selected = await open({
+      multiple: false,
+      directory: true,
+      title: "Select folder to send to Android",
     });
     if (!selected) return [];
     return Array.isArray(selected) ? selected : [selected];
@@ -167,6 +219,14 @@ export const tauriApi = {
 
   onServerError(handler: (payload: ServerErrorEvent) => void): Promise<UnlistenFn> {
     return listen<ServerErrorEvent>(TAURI_EVENTS.SERVER_ERROR, (e) => handler(e.payload));
+  },
+
+  onClipboardUpdated(handler: (payload: ClipboardEntry) => void): Promise<UnlistenFn> {
+    return listen<ClipboardEntry>(TAURI_EVENTS.CLIPBOARD_UPDATED, (e) => handler(e.payload));
+  },
+
+  onLinkShared(handler: (payload: SharedLinkEntry) => void): Promise<UnlistenFn> {
+    return listen<SharedLinkEntry>(TAURI_EVENTS.LINK_SHARED, (e) => handler(e.payload));
   },
 
   async onFileDragDrop(handlers: {

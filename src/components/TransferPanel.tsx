@@ -1,16 +1,21 @@
-import React from "react";
+import React, { useMemo, useState } from "react";
 import {
   Archive,
   ArrowDownLeft,
+  ArrowUp,
   ArrowUpRight,
   CheckCircle2,
   File,
   FileCode2,
   FileText,
   FolderOpen,
+  FolderUp,
   Image as ImageIcon,
   Music,
+  Pause,
+  Play,
   RotateCcw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Trash2,
@@ -34,7 +39,11 @@ interface TransferPanelProps {
   isConnected: boolean;
   busyAction: string | null;
   onSelectFiles: () => void;
+  onSelectFolder?: () => void;
   onCancelTransfer: (transferId: string) => void;
+  onPauseTransfer?: (transferId: string) => void;
+  onResumeTransfer?: (transferId: string) => void;
+  onPrioritizeTransfer?: (transferId: string) => void;
   onRetryTransfer: (transferId: string) => void;
   onRemoveTransfer: (transferId: string) => void;
   onClearCompleted: () => void;
@@ -68,17 +77,39 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({
   isConnected,
   busyAction,
   onSelectFiles,
+  onSelectFolder,
   onCancelTransfer,
+  onPauseTransfer,
+  onResumeTransfer,
+  onPrioritizeTransfer,
   onRetryTransfer,
   onRemoveTransfer,
   onClearCompleted,
   onOpenFileLocation,
 }) => {
-  const activeTransfers = transfers.filter(
-    (t) => t.status === "transferring" || t.status === "pending",
+  const [searchQuery, setSearchQuery] = useState("");
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+
+  const filteredTransfers = useMemo(() => {
+    if (!trimmedQuery) return transfers;
+    return transfers.filter(
+      (t) =>
+        t.fileName.toLowerCase().includes(trimmedQuery) ||
+        (t.relativePath?.toLowerCase().includes(trimmedQuery) ?? false),
+    );
+  }, [transfers, trimmedQuery]);
+
+  const activeTransfers = filteredTransfers.filter(
+    (t) =>
+      t.status === "transferring" ||
+      t.status === "pending" ||
+      t.status === "paused",
   );
-  const recentTransfers = transfers.filter(
-    (t) => t.status !== "transferring" && t.status !== "pending",
+  const recentTransfers = filteredTransfers.filter(
+    (t) =>
+      t.status !== "transferring" &&
+      t.status !== "pending" &&
+      t.status !== "paused",
   );
 
   return (
@@ -88,12 +119,12 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({
           <h2 className="text-base font-semibold text-ink">Transfers</h2>
           <p className="text-xs text-ink-muted">
             {isConnected
-              ? "Drag files anywhere into AmrolDrop or choose files to send to Android."
-              : "Queue files now or connect your Android device to begin transferring."}
+              ? "Drag files or folders into AmrolDrop to send to Android."
+              : "Queue files or folders now, or connect your Android device to begin."}
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {recentTransfers.length > 0 && (
             <button
               type="button"
@@ -103,6 +134,18 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({
             >
               <Trash2 className="h-3.5 w-3.5" />
               <span>Clear history</span>
+            </button>
+          )}
+
+          {onSelectFolder && (
+            <button
+              type="button"
+              onClick={onSelectFolder}
+              disabled={busyAction === "pickFolder" || busyAction === "queueFiles"}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-surface-subtle disabled:opacity-50"
+            >
+              <FolderUp className="h-3.5 w-3.5 text-ink-muted" />
+              <span>Send Folder</span>
             </button>
           )}
 
@@ -117,6 +160,19 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({
           </button>
         </div>
       </div>
+
+      {transfers.length > 0 && (
+        <div className="relative mt-3">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-subtle" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search transfer history by file or folder name…"
+            className="w-full rounded-lg border border-border bg-surface py-1.5 pl-8 pr-3 text-xs text-ink placeholder:text-ink-subtle focus:border-accent focus:outline-none"
+          />
+        </div>
+      )}
 
       {/* Drag and Drop Area */}
       <div
@@ -170,6 +226,9 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({
                     item={item}
                     busyAction={busyAction}
                     onCancel={onCancelTransfer}
+                    onPause={onPauseTransfer}
+                    onResume={onResumeTransfer}
+                    onPrioritize={onPrioritizeTransfer}
                     onRetry={onRetryTransfer}
                     onRemove={onRemoveTransfer}
                     onOpenLocation={onOpenFileLocation}
@@ -191,6 +250,9 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({
                     item={item}
                     busyAction={busyAction}
                     onCancel={onCancelTransfer}
+                    onPause={onPauseTransfer}
+                    onResume={onResumeTransfer}
+                    onPrioritize={onPrioritizeTransfer}
                     onRetry={onRetryTransfer}
                     onRemove={onRemoveTransfer}
                     onOpenLocation={onOpenFileLocation}
@@ -209,6 +271,9 @@ interface TransferRowProps {
   item: TransferDto;
   busyAction: string | null;
   onCancel: (id: string) => void;
+  onPause?: (id: string) => void;
+  onResume?: (id: string) => void;
+  onPrioritize?: (id: string) => void;
   onRetry: (id: string) => void;
   onRemove: (id: string) => void;
   onOpenLocation: (path: string) => void;
@@ -218,13 +283,20 @@ const TransferRow: React.FC<TransferRowProps> = ({
   item,
   busyAction,
   onCancel,
+  onPause,
+  onResume,
+  onPrioritize,
   onRetry,
   onRemove,
   onOpenLocation,
 }) => {
   const pct = calculateProgressPercent(item.bytesTransferred, item.fileSize);
   const sha = getSha256Label(item);
-  const isActive = item.status === "transferring" || item.status === "pending";
+  const isActive =
+    item.status === "transferring" ||
+    item.status === "pending" ||
+    item.status === "paused";
+  const isPaused = item.status === "paused";
   const isCompleted = item.status === "completed";
   const isFailed = item.status === "failed";
   const isCancelled = item.status === "cancelled";
@@ -281,7 +353,15 @@ const TransferRow: React.FC<TransferRowProps> = ({
                 </>
               )}
 
+              {item.relativePath && (
+                <span className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] text-ink-muted">
+                  {item.relativePath}
+                </span>
+              )}
               {item.status === "pending" && <span>Queued…</span>}
+              {isPaused && (
+                <span className="text-amber-600 dark:text-amber-400">Paused</span>
+              )}
 
               {isCompleted && (
                 <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
@@ -321,6 +401,44 @@ const TransferRow: React.FC<TransferRowProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          {item.status === "pending" && onPrioritize && (
+            <button
+              type="button"
+              onClick={() => onPrioritize(item.transferId)}
+              disabled={busyAction === `prioritize:${item.transferId}`}
+              className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-elevated px-2 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-subtle hover:text-ink"
+              title="Move to front of queue"
+            >
+              <ArrowUp className="h-3.5 w-3.5" />
+            </button>
+          )}
+
+          {(item.status === "transferring" || item.status === "pending") && onPause && (
+            <button
+              type="button"
+              onClick={() => onPause(item.transferId)}
+              disabled={busyAction === `pause:${item.transferId}`}
+              className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-elevated px-2.5 py-1 text-xs font-medium text-ink-muted transition-colors hover:bg-surface-subtle hover:text-ink"
+              title="Pause transfer"
+            >
+              <Pause className="h-3.5 w-3.5" />
+              <span>Pause</span>
+            </button>
+          )}
+
+          {isPaused && onResume && (
+            <button
+              type="button"
+              onClick={() => onResume(item.transferId)}
+              disabled={busyAction === `resume:${item.transferId}`}
+              className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-elevated px-2.5 py-1 text-xs font-medium text-ink transition-colors hover:bg-surface-subtle"
+              title="Resume transfer"
+            >
+              <Play className="h-3.5 w-3.5" />
+              <span>Resume</span>
+            </button>
+          )}
+
           {isActive && (
             <button
               type="button"

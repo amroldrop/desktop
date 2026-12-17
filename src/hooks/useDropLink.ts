@@ -157,7 +157,20 @@ export function useDropLink() {
         const u7 = await tauriApi.onServerError(({ message }) => {
           setErrorBanner(message);
         });
-        const u8 = await tauriApi.onFileDragDrop({
+        const u8 = await tauriApi.onClipboardUpdated((clipboard) => {
+          setState((prev) => (prev ? { ...prev, clipboard } : prev));
+        });
+        const u9 = await tauriApi.onLinkShared((link) => {
+          setState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  sharedLinks: [link, ...(prev.sharedLinks ?? [])].slice(0, 100),
+                }
+              : prev,
+          );
+        });
+        const u10 = await tauriApi.onFileDragDrop({
           onEnter: () => setIsDraggingFiles(true),
           onLeave: () => setIsDraggingFiles(false),
           onDrop: (paths) => {
@@ -179,7 +192,7 @@ export function useDropLink() {
           },
         });
 
-        const all = [u1, u2, u3, u4, u5, u6, u7, u8];
+        const all = [u1, u2, u3, u4, u5, u6, u7, u8, u9, u10];
         if (cancelled) {
           all.forEach((u) => u());
         } else {
@@ -322,6 +335,23 @@ export function useDropLink() {
     }
   }, [runAction]);
 
+  const selectAndQueueFolder = useCallback(async () => {
+    const paths = await runAction("pickFolder", () => tauriApi.pickFolder());
+    if (paths && paths.length > 0) {
+      const queued = await runAction("queueFiles", () => tauriApi.queueFiles(paths));
+      if (queued) {
+        setState((prev) => {
+          if (!prev) return prev;
+          let nextTransfers = prev.transfers;
+          for (const item of queued) {
+            nextTransfers = upsertTransfer(nextTransfers, item);
+          }
+          return { ...prev, transfers: nextTransfers };
+        });
+      }
+    }
+  }, [runAction]);
+
   const queueFilePaths = useCallback(
     async (paths: string[]) => {
       if (paths.length === 0) return;
@@ -368,6 +398,56 @@ export function useDropLink() {
     [runAction],
   );
 
+  const pauseTransfer = useCallback(
+    async (transferId: string) => {
+      const updated = await runAction(`pause:${transferId}`, () =>
+        tauriApi.pauseTransfer(transferId),
+      );
+      if (updated) {
+        setState((prev) =>
+          prev ? { ...prev, transfers: upsertTransfer(prev.transfers, updated) } : prev,
+        );
+      }
+    },
+    [runAction],
+  );
+
+  const resumeTransfer = useCallback(
+    async (transferId: string) => {
+      const updated = await runAction(`resume:${transferId}`, () =>
+        tauriApi.resumeTransfer(transferId),
+      );
+      if (updated) {
+        setState((prev) =>
+          prev ? { ...prev, transfers: upsertTransfer(prev.transfers, updated) } : prev,
+        );
+      }
+    },
+    [runAction],
+  );
+
+  const prioritizeTransfer = useCallback(
+    async (transferId: string) => {
+      const updated = await runAction(`prioritize:${transferId}`, () =>
+        tauriApi.prioritizeTransfer(transferId),
+      );
+      if (updated) {
+        setState((prev) =>
+          prev
+            ? {
+                ...prev,
+                transfers: [
+                  updated,
+                  ...prev.transfers.filter((t) => t.transferId !== transferId),
+                ],
+              }
+            : prev,
+        );
+      }
+    },
+    [runAction],
+  );
+
   const removeTransfer = useCallback(
     async (transferId: string) => {
       await runAction(`remove:${transferId}`, () => tauriApi.removeTransfer(transferId));
@@ -390,7 +470,10 @@ export function useDropLink() {
         ? {
             ...prev,
             transfers: prev.transfers.filter(
-              (t) => t.status === "pending" || t.status === "transferring",
+              (t) =>
+                t.status === "pending" ||
+                t.status === "transferring" ||
+                t.status === "paused",
             ),
           }
         : prev,
@@ -408,13 +491,64 @@ export function useDropLink() {
     async (settings: AppSettings) => {
       const saved = await runAction("saveSettings", () => tauriApi.updateSettings(settings));
       if (saved) {
-        setState((prev) => (prev ? { ...prev, settings: saved } : prev));
+        await refreshState();
         return true;
       }
       return false;
     },
+    [runAction, refreshState],
+  );
+
+  const syncClipboard = useCallback(
+    async (text?: string) => {
+      const entry = await runAction("syncClipboard", () =>
+        tauriApi.syncClipboardToDevices(text),
+      );
+      if (entry) {
+        setState((prev) => (prev ? { ...prev, clipboard: entry } : prev));
+      }
+      return entry;
+    },
     [runAction],
   );
+
+  const applyReceivedClipboard = useCallback(async () => {
+    await runAction("applyClipboard", () => tauriApi.applyReceivedClipboard());
+  }, [runAction]);
+
+  const shareLink = useCallback(
+    async (url: string, title?: string) => {
+      const entry = await runAction("shareLink", () =>
+        tauriApi.shareLinkToDevices(url, title),
+      );
+      if (entry) {
+        setState((prev) =>
+          prev
+            ? {
+                ...prev,
+                sharedLinks: [entry, ...(prev.sharedLinks ?? [])].slice(0, 100),
+              }
+            : prev,
+        );
+      }
+      return entry;
+    },
+    [runAction],
+  );
+
+  const regenerateWebReceiverPin = useCallback(async () => {
+    const webReceiver = await runAction("regenWebPin", () =>
+      tauriApi.regenerateWebReceiverPin(),
+    );
+    if (webReceiver) {
+      setState((prev) => (prev ? { ...prev, webReceiver } : prev));
+    }
+    return webReceiver;
+  }, [runAction]);
+
+  const exportDiagnosticsReport = useCallback(async () => {
+    return runAction("exportDiagnostics", () => tauriApi.exportDiagnosticsReport());
+  }, [runAction]);
 
   return {
     state,
@@ -434,12 +568,21 @@ export function useDropLink() {
     disconnectDevice,
     revokeDevice,
     selectAndQueueFiles,
+    selectAndQueueFolder,
     queueFilePaths,
     cancelTransfer,
+    pauseTransfer,
+    resumeTransfer,
+    prioritizeTransfer,
     retryTransfer,
     removeTransfer,
     clearCompleted,
     openFileLocation,
     saveSettings,
+    syncClipboard,
+    applyReceivedClipboard,
+    shareLink,
+    regenerateWebReceiverPin,
+    exportDiagnosticsReport,
   };
 }

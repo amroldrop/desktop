@@ -1,7 +1,12 @@
 import React, { useEffect, useState } from "react";
 import { FolderOpen, Laptop, Monitor, Moon, Smartphone, Sun, Trash2, X } from "lucide-react";
 import { tauriApi } from "../services/tauriApi";
-import type { AppSettings, ThemeMode, TrustedDeviceInfo } from "../types/droplink";
+import type {
+  AppSettings,
+  CollisionPolicy,
+  ThemeMode,
+  TrustedDeviceInfo,
+} from "../types/droplink";
 import {
   formatRelativeTime,
   validateDeviceName,
@@ -39,6 +44,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [port, setPort] = useState(settings.port);
   const [deviceName, setDeviceName] = useState(settings.deviceName);
   const [selectedTheme, setSelectedTheme] = useState<ThemeMode>(theme);
+  const [clipboardSyncEnabled, setClipboardSyncEnabled] = useState(
+    Boolean(settings.clipboardSyncEnabled),
+  );
+  const [notificationsEnabled, setNotificationsEnabled] = useState(
+    settings.notificationsEnabled !== false,
+  );
+  const [webReceiverEnabled, setWebReceiverEnabled] = useState(
+    Boolean(settings.webReceiverEnabled),
+  );
+  const [collisionPolicy, setCollisionPolicy] = useState<CollisionPolicy>(
+    settings.collisionPolicy ?? "rename",
+  );
   const [validationError, setValidationError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -48,6 +65,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setPort(settings.port);
     setDeviceName(settings.deviceName);
     setSelectedTheme(theme);
+    setClipboardSyncEnabled(Boolean(settings.clipboardSyncEnabled));
+    setNotificationsEnabled(settings.notificationsEnabled !== false);
+    setWebReceiverEnabled(Boolean(settings.webReceiverEnabled));
+    setCollisionPolicy(settings.collisionPolicy ?? "rename");
     setValidationError(null);
   }, [open, settings, theme]);
 
@@ -99,6 +120,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       port: Number(port),
       deviceName: deviceName.trim(),
       theme: selectedTheme,
+      clipboardSyncEnabled,
+      notificationsEnabled,
+      webReceiverEnabled,
+      collisionPolicy,
     });
 
     if (saved) {
@@ -231,19 +256,66 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          <div>
-            <label htmlFor="max-file-size" className="block text-xs font-medium text-ink">
-              Max File Size Limit (MB)
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="max-file-size" className="block text-xs font-medium text-ink">
+                Max File Size Limit (MB)
+              </label>
+              <input
+                id="max-file-size"
+                type="number"
+                min={1}
+                max={102400}
+                value={maxFileSizeMb}
+                onChange={(e) => setMaxFileSizeMb(Number(e.target.value))}
+                className="mt-1.5 w-full rounded-xl border border-border bg-surface px-3 py-2 font-mono text-xs text-ink outline-none focus:border-accent"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="collision-policy" className="block text-xs font-medium text-ink">
+                Duplicate File Policy
+              </label>
+              <select
+                id="collision-policy"
+                value={collisionPolicy}
+                onChange={(e) => setCollisionPolicy(e.target.value as CollisionPolicy)}
+                className="mt-1.5 w-full rounded-xl border border-border bg-surface px-3 py-2 text-xs text-ink outline-none focus:border-accent"
+              >
+                <option value="rename">Rename (file (1).ext)</option>
+                <option value="skip">Skip if SHA-256 matches</option>
+                <option value="overwrite">Overwrite existing file</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Ecosystem & Privacy Controls */}
+          <div className="space-y-2.5 border-t border-border pt-4">
+            <h3 className="text-xs font-medium text-ink">Ecosystem &amp; Privacy</h3>
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface px-3 py-2 text-xs">
+              <span className="text-ink">Enable Clipboard Sync (explicit opt-in)</span>
+              <input
+                type="checkbox"
+                checked={clipboardSyncEnabled}
+                onChange={(e) => setClipboardSyncEnabled(e.target.checked)}
+              />
             </label>
-            <input
-              id="max-file-size"
-              type="number"
-              min={1}
-              max={102400}
-              value={maxFileSizeMb}
-              onChange={(e) => setMaxFileSizeMb(Number(e.target.value))}
-              className="mt-1.5 w-full rounded-xl border border-border bg-surface px-3 py-2 font-mono text-xs text-ink outline-none focus:border-accent"
-            />
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface px-3 py-2 text-xs">
+              <span className="text-ink">Enable Browser Web Receiver (PIN-protected)</span>
+              <input
+                type="checkbox"
+                checked={webReceiverEnabled}
+                onChange={(e) => setWebReceiverEnabled(e.target.checked)}
+              />
+            </label>
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface px-3 py-2 text-xs">
+              <span className="text-ink">Show Desktop Transfer Notifications</span>
+              <input
+                type="checkbox"
+                checked={notificationsEnabled}
+                onChange={(e) => setNotificationsEnabled(e.target.checked)}
+              />
+            </label>
           </div>
 
           {/* Trusted Devices */}
