@@ -196,9 +196,19 @@ impl From<ApiTransferDirection> for DesktopTransferDirection {
 pub enum TransferStatus {
     Pending,
     Transferring,
+    Paused,
     Completed,
     Failed,
     Cancelled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CollisionPolicy {
+    #[default]
+    Rename,
+    Skip,
+    Overwrite,
 }
 
 /// HTTP/WS API transfer item (snake_case).
@@ -206,17 +216,29 @@ pub enum TransferStatus {
 pub struct TransferItem {
     pub transfer_id: String,
     pub file_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub batch_id: Option<String>,
     pub file_size: u64,
     pub bytes_transferred: u64,
     pub mime_type: String,
     pub direction: ApiTransferDirection,
     pub status: TransferStatus,
+    #[serde(default)]
+    pub priority: i32,
     pub sha256: Option<String>,
     pub sha256_verified: bool,
     pub speed_bytes_per_sec: f64,
+    #[serde(default)]
+    pub average_speed_bytes_per_sec: f64,
     pub eta_seconds: Option<u64>,
     pub supports_range: bool,
     pub error_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<u64>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -227,18 +249,24 @@ pub struct TransferItem {
 pub struct TransferDto {
     pub transfer_id: String,
     pub file_name: String,
+    pub relative_path: Option<String>,
+    pub batch_id: Option<String>,
     pub file_size: u64,
     pub bytes_transferred: u64,
     pub mime_type: String,
     pub direction: DesktopTransferDirection,
     pub status: TransferStatus,
+    pub priority: i32,
     pub sha256: Option<String>,
     pub sha256_verified: bool,
     pub speed_bytes_per_sec: f64,
+    pub average_speed_bytes_per_sec: f64,
     pub eta_seconds: Option<u64>,
     pub supports_range: bool,
     pub local_path: Option<String>,
     pub error_message: Option<String>,
+    pub started_at: Option<u64>,
+    pub completed_at: Option<u64>,
     pub created_at: u64,
     pub updated_at: u64,
 }
@@ -251,6 +279,10 @@ pub enum ThemeMode {
     System,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -259,6 +291,51 @@ pub struct AppSettings {
     pub port: u16,
     pub device_name: String,
     pub theme: ThemeMode,
+    #[serde(default)]
+    pub clipboard_sync_enabled: bool,
+    #[serde(default = "default_true")]
+    pub notifications_enabled: bool,
+    #[serde(default)]
+    pub web_receiver_enabled: bool,
+    #[serde(default)]
+    pub collision_policy: CollisionPolicy,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardEntry {
+    pub text: String,
+    pub source_device: String,
+    pub updated_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharedLinkEntry {
+    pub link_id: String,
+    pub url: String,
+    pub title: Option<String>,
+    pub source_device: String,
+    pub created_at: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WebReceiverStatus {
+    pub enabled: bool,
+    pub url: Option<String>,
+    pub pin: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderSyncRule {
+    pub rule_id: String,
+    pub local_dir: String,
+    pub remote_label: String,
+    pub direction: String,
+    pub enabled: bool,
+    pub last_sync_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -273,6 +350,10 @@ pub struct AppStateSnapshot {
     pub trusted_devices: Vec<TrustedDeviceInfo>,
     pub transfers: Vec<TransferDto>,
     pub settings: AppSettings,
+    pub clipboard: Option<ClipboardEntry>,
+    pub shared_links: Vec<SharedLinkEntry>,
+    pub web_receiver: WebReceiverStatus,
+    pub sync_rules: Vec<FolderSyncRule>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

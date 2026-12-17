@@ -279,6 +279,50 @@ pub fn sanitize_filename(raw: &str) -> Result<String, DropLinkError> {
     }
 }
 
+/// Sanitizes a multi-segment forward-slash relative path (e.g. `photos/2026/img.jpg`)
+/// for folder transfers. Rejects leading slashes, backslashes, `..`, NUL, drive prefixes,
+/// and reserved Windows filenames in every path component.
+pub fn sanitize_relative_path(raw: &str) -> Result<Vec<String>, DropLinkError> {
+    if raw.contains('\0') {
+        return Err(DropLinkError::InvalidFilename(
+            "Relative path contains NUL byte".into(),
+        ));
+    }
+    if raw.contains('\\') || raw.starts_with('/') {
+        return Err(DropLinkError::InvalidFilename(
+            "Relative path must use forward slashes without leading '/'".into(),
+        ));
+    }
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(DropLinkError::InvalidFilename(
+            "Drive prefixes are not allowed in relative paths".into(),
+        ));
+    }
+
+    let mut clean_segments = Vec::new();
+    for seg in raw.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(DropLinkError::InvalidFilename(format!(
+                "Invalid path segment '{seg}' in relative path"
+            )));
+        }
+        clean_segments.push(sanitize_filename(seg)?);
+    }
+
+    if clean_segments.is_empty() {
+        return Err(DropLinkError::InvalidFilename(
+            "Relative path cannot be empty".into(),
+        ));
+    }
+    if clean_segments.len() > 16 {
+        return Err(DropLinkError::InvalidFilename(
+            "Relative path exceeds maximum nesting depth (16)".into(),
+        ));
+    }
+    Ok(clean_segments)
+}
+
 /// Resolves a sanitized filename inside `dest_dir`, verifying no escape outside `dest_dir`.
 pub fn resolve_safe_destination_path(
     dest_dir: &Path,
@@ -298,14 +342,58 @@ pub fn resolve_safe_destination_path(
     Ok(candidate)
 }
 
-/// Allocates a collision-free final path (`file.ext`, `file (1).ext`, ...) and corresponding `.part` path.
-pub fn allocate_unique_paths(
+/// Allocates a collision-free final path (`file.ext`, `file (1).ext`, ...) and corresponding `.part` path,
+/// optionally nested under `relative_path` for folder transfers.
+pub fn allocate_unique_paths_in_subdir(
     dest_dir: &Path,
     raw_filename: &str,
+    relative_path: Option<&str>,
+    policy: crate::types::CollisionPolicy,
 ) -> Result<(PathBuf, PathBuf, String), DropLinkError> {
-    let clean_name = sanitize_filename(raw_filename)?;
     std::fs::create_dir_all(dest_dir)?;
-    let canonical_dir = std::fs::canonicalize(dest_dir)?;
+    let canonical_root = std::fs::canonicalize(dest_dir)?;
+
+    let (target_dir, clean_name) = match relative_path.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(rel) => {
+            let mut segments = sanitize_relative_path(rel)?;
+            let leaf = segments.pop().ok_or_else(|| {
+                DropLinkError::InvalidFilename("Relative path missing filename".into())
+            })?;
+            let mut current = canonical_root.clone();
+            for dir_seg in segments {
+                current = current.join(&dir_seg);
+                if current.exists() {
+                    let meta = std::fs::symlink_metadata(&current)?;
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        return Err(DropLinkError::InvalidFilename(format!(
+                            "Unsafe or non-directory path segment '{dir_seg}'"
+                        )));
+                    }
+                } else {
+                    std::fs::create_dir(&current)?;
+                }
+            }
+            let canonical_sub = std::fs::canonicalize(&current)?;
+            if !canonical_sub.starts_with(&canonical_root) {
+                return Err(DropLinkError::InvalidFilename(
+                    "Resolved subdirectory escaped destination directory".into(),
+                ));
+            }
+            (canonical_sub, leaf)
+        }
+        None => (canonical_root.clone(), sanitize_filename(raw_filename)?),
+    };
+
+    if matches!(policy, crate::types::CollisionPolicy::Overwrite) {
+        let final_path = target_dir.join(&clean_name);
+        let part_path = target_dir.join(format!("{clean_name}.part"));
+        if final_path.parent() != Some(target_dir.as_path()) {
+            return Err(DropLinkError::InvalidFilename(
+                "Resolved path escaped destination directory".to_string(),
+            ));
+        }
+        return Ok((final_path, part_path, clean_name));
+    }
 
     let stem = Path::new(&clean_name)
         .file_stem()
@@ -325,10 +413,10 @@ pub fn allocate_unique_paths(
         } else {
             format!("{stem} ({counter}){ext}")
         };
-        let final_path = canonical_dir.join(&candidate_name);
-        let part_path = canonical_dir.join(format!("{candidate_name}.part"));
+        let final_path = target_dir.join(&candidate_name);
+        let part_path = target_dir.join(format!("{candidate_name}.part"));
 
-        if final_path.parent() != Some(canonical_dir.as_path()) {
+        if final_path.parent() != Some(target_dir.as_path()) {
             return Err(DropLinkError::InvalidFilename(
                 "Resolved path escaped destination directory".to_string(),
             ));
@@ -341,6 +429,19 @@ pub fn allocate_unique_paths(
             .checked_add(1)
             .ok_or_else(|| DropLinkError::Internal("Too many duplicate files".to_string()))?;
     }
+}
+
+/// Allocates a collision-free final path (`file.ext`, `file (1).ext`, ...) and corresponding `.part` path.
+pub fn allocate_unique_paths(
+    dest_dir: &Path,
+    raw_filename: &str,
+) -> Result<(PathBuf, PathBuf, String), DropLinkError> {
+    allocate_unique_paths_in_subdir(
+        dest_dir,
+        raw_filename,
+        None,
+        crate::types::CollisionPolicy::Rename,
+    )
 }
 
 /// Protects sensitive bytes using Windows DPAPI (`CryptProtectData`).

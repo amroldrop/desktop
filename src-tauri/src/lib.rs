@@ -1,3 +1,4 @@
+pub mod clipboard;
 pub mod commands;
 pub mod error;
 pub mod events;
@@ -9,9 +10,14 @@ pub mod server;
 pub mod storage;
 pub mod transfer;
 pub mod types;
+pub mod web_receiver;
 
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::TrayIconBuilder;
 use tauri::Manager;
 use tracing_subscriber::EnvFilter;
 
@@ -35,8 +41,41 @@ pub fn run() {
             state.events.attach_app_handle(app.handle().clone());
             app.manage(Arc::clone(&state));
 
+            if let Ok(show_item) = MenuItem::with_id(app, "show", "Show AmrolDrop", true, None::<&str>) {
+                if let Ok(quit_item) = MenuItem::with_id(app, "quit", "Quit AmrolDrop", true, None::<&str>) {
+                    if let Ok(menu) = Menu::with_items(app, &[&show_item, &quit_item]) {
+                        let _ = TrayIconBuilder::new()
+                            .menu(&menu)
+                            .tooltip("AmrolDrop — Local Wireless Transfer")
+                            .on_menu_event(|app_handle, event| match event.id.as_ref() {
+                                "show" => {
+                                    if let Some(win) = app_handle.get_webview_window("main") {
+                                        let _ = win.show();
+                                        let _ = win.set_focus();
+                                    }
+                                }
+                                "quit" => {
+                                    app_handle.exit(0);
+                                }
+                                _ => {}
+                            })
+                            .build(app);
+                    }
+                }
+            }
+
             let startup_state = Arc::clone(&state);
             tauri::async_runtime::spawn(async move {
+                let settings = startup_state.storage.get_settings().await;
+                let removed = transfer::cleanup_stale_part_files(
+                    PathBuf::from(settings.destination_dir),
+                    Duration::from_secs(24 * 3600),
+                )
+                .await;
+                if removed > 0 {
+                    tracing::info!("Cleaned up {removed} abandoned .part temporary file(s)");
+                }
+
                 let mut prev_hotspot = hotspot::get_hotspot_status().await;
                 startup_state.events.emit_hotspot_updated(&prev_hotspot);
 
@@ -88,12 +127,21 @@ pub fn run() {
             commands::queue_files,
             commands::get_transfers,
             commands::cancel_transfer,
+            commands::pause_transfer,
+            commands::resume_transfer,
+            commands::prioritize_transfer,
             commands::retry_transfer,
             commands::remove_transfer,
             commands::clear_completed_transfers,
             commands::get_settings,
             commands::update_settings,
             commands::open_file_location,
+            commands::sync_clipboard_to_devices,
+            commands::apply_received_clipboard,
+            commands::share_link_to_devices,
+            commands::regenerate_web_receiver_pin,
+            commands::save_sync_rules,
+            commands::export_diagnostics_report,
         ])
         .run(tauri::generate_context!())
         .expect("error while running DropLink Tauri application");

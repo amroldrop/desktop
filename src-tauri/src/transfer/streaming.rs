@@ -1,6 +1,7 @@
 use std::io::SeekFrom;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -8,13 +9,14 @@ use axum::body::Bytes;
 use bytes::BytesMut;
 use futures_util::{stream, Stream, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufWriter};
-use tokio::sync::RwLock;
+use tokio::sync::{OwnedSemaphorePermit, RwLock};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::DropLinkError;
 use crate::events::EventHub;
-use crate::security::{constant_time_eq, Sha256Hasher};
-use crate::types::{now_unix_secs, TransferItem, TransferStatus};
+use crate::security::{allocate_unique_paths_in_subdir, constant_time_eq, Sha256Hasher};
+use crate::storage::StorageManager;
+use crate::types::{now_unix_secs, CollisionPolicy, TransferItem, TransferStatus};
 
 use super::io_helpers::{
     check_disk_space, compute_file_sha256_streaming, unique_destination_path, ByteRange,
@@ -130,11 +132,34 @@ async fn cancel_record(record: &Arc<RwLock<TransferRecord>>, events: &EventHub) 
     events.emit_transfer_updated(&dto, &api, Some("transfer_cancelled"));
 }
 
+async fn pause_record(
+    record: &Arc<RwLock<TransferRecord>>,
+    events: &EventHub,
+    bytes_transferred: u64,
+) {
+    let (dto, api) = {
+        let mut guard = record.write().await;
+        let was_paused = guard.status == TransferStatus::Paused;
+        guard.status = TransferStatus::Paused;
+        guard.bytes_transferred = bytes_transferred;
+        guard.speed_bytes_per_sec = 0.0;
+        guard.eta_seconds = None;
+        guard.error_message = None;
+        guard.updated_at = now_unix_secs();
+        if was_paused {
+            return;
+        }
+        (guard.to_dto(), guard.to_api_item())
+    };
+    events.emit_transfer_updated(&dto, &api, Some("transfer_paused"));
+}
+
 pub async fn execute_upload_stream<S, B, E>(
     record: Arc<RwLock<TransferRecord>>,
     events: Arc<EventHub>,
     dest_dir: PathBuf,
     max_file_size_bytes: u64,
+    collision_policy: CollisionPolicy,
     body_stream: S,
     expected_sha256: Option<String>,
     offset: u64,
@@ -144,7 +169,7 @@ where
     B: AsRef<[u8]> + Send,
     E: std::fmt::Display + Send,
 {
-    let (raw_name, declared_size, cancel_token, existing_part, existing_final) = {
+    let (raw_name, rel_path, declared_size, cancel_token, pause_requested, existing_part, existing_final) = {
         let guard = record.read().await;
         if guard.cancel_token.is_cancelled() || guard.status == TransferStatus::Cancelled {
             return Err(DropLinkError::Cancelled);
@@ -159,8 +184,10 @@ where
         }
         (
             guard.file_name.clone(),
+            guard.relative_path.clone(),
             guard.file_size,
             guard.cancel_token.clone(),
+            guard.pause_requested.clone(),
             guard.part_path.clone(),
             guard.final_path.clone(),
         )
@@ -179,7 +206,7 @@ where
 
     let (final_path, part_path, unique_name) = if offset == 0 {
         check_disk_space(&dest_dir, declared_size)?;
-        unique_destination_path(&dest_dir, &raw_name)?
+        allocate_unique_paths_in_subdir(&dest_dir, &raw_name, rel_path.as_deref(), collision_policy)?
     } else {
         let p = existing_part.ok_or_else(|| {
             DropLinkError::Conflict("No partial upload exists to resume from X-Offset".into())
@@ -230,6 +257,9 @@ where
             if let Some(ref exp) = expected_sha256 {
                 guard.expected_sha256 = Some(exp.clone());
             }
+            if guard.started_at.is_none() {
+                guard.started_at = Some(now_unix_secs());
+            }
             guard.updated_at = now_unix_secs();
             (guard.to_dto(), guard.to_api_item())
         };
@@ -247,6 +277,12 @@ where
         let next_item = tokio::select! {
             biased;
             _ = cancel_token.cancelled() => {
+                if pause_requested.load(Ordering::SeqCst) {
+                    let _ = writer.flush().await;
+                    drop(writer);
+                    pause_record(&record, &events, total_written).await;
+                    return Err(DropLinkError::Conflict("Transfer paused".into()));
+                }
                 drop(writer);
                 let _ = tokio::fs::remove_file(&part_path).await;
                 cancel_record(&record, &events).await;
@@ -320,6 +356,12 @@ where
     }
 
     if cancel_token.is_cancelled() {
+        if pause_requested.load(Ordering::SeqCst) {
+            let _ = writer.flush().await;
+            drop(writer);
+            pause_record(&record, &events, total_written).await;
+            return Err(DropLinkError::Conflict("Transfer paused".into()));
+        }
         drop(writer);
         let _ = tokio::fs::remove_file(&part_path).await;
         cancel_record(&record, &events).await;
@@ -373,6 +415,8 @@ where
     };
 
     let (speed, _) = tracker.metrics(total_written);
+    let avg_speed = total_written as f64 / tracker.started_at.elapsed().as_secs_f64().max(0.001);
+    let finished_at = now_unix_secs();
     let (dto, api) = {
         let mut guard = record.write().await;
         guard.status = TransferStatus::Completed;
@@ -381,6 +425,7 @@ where
         guard.sha256 = Some(actual_sha);
         guard.sha256_verified = sha_verified;
         guard.speed_bytes_per_sec = speed;
+        guard.average_speed_bytes_per_sec = avg_speed;
         guard.eta_seconds = Some(0);
         guard.error_message = None;
         guard.part_path = None;
@@ -391,7 +436,8 @@ where
             .and_then(|n| n.to_str())
             .unwrap_or(&guard.file_name)
             .to_string();
-        guard.updated_at = now_unix_secs();
+        guard.completed_at = Some(finished_at);
+        guard.updated_at = finished_at;
         (guard.to_dto(), guard.to_api_item())
     };
 
@@ -409,7 +455,10 @@ struct DownloadStreamState {
     tracker: ProgressTracker,
     record: Arc<RwLock<TransferRecord>>,
     events: Arc<EventHub>,
+    storage: Option<Arc<StorageManager>>,
+    _permit: OwnedSemaphorePermit,
     cancel_token: CancellationToken,
+    pause_requested: Arc<AtomicBool>,
     finished: bool,
 }
 
@@ -443,6 +492,8 @@ async fn complete_download(state: &mut DownloadStreamState) {
         .take()
         .map(|h| h.finalize_hex());
     let (speed, _) = state.tracker.metrics(state.bytes_sent_total);
+    let avg_speed = state.bytes_sent_total as f64 / state.tracker.started_at.elapsed().as_secs_f64().max(0.001);
+    let finished_at = now_unix_secs();
 
     let (dto, api) = {
         let mut guard = state.record.write().await;
@@ -456,11 +507,19 @@ async fn complete_download(state: &mut DownloadStreamState) {
         if is_full_completion {
             guard.status = TransferStatus::Completed;
             guard.sha256_verified = guard.sha256.is_some();
+            guard.average_speed_bytes_per_sec = avg_speed;
+            guard.completed_at = Some(finished_at);
             guard.eta_seconds = Some(0);
         }
-        guard.updated_at = now_unix_secs();
+        guard.updated_at = finished_at;
         (guard.to_dto(), guard.to_api_item())
     };
+
+    if is_full_completion {
+        if let Some(ref st) = state.storage {
+            st.record_history_entry(dto.clone()).await;
+        }
+    }
 
     let ws_name = if is_full_completion {
         Some("transfer_completed")
@@ -470,13 +529,17 @@ async fn complete_download(state: &mut DownloadStreamState) {
     state.events.emit_transfer_updated(&dto, &api, ws_name);
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn build_download_stream(
     record: Arc<RwLock<TransferRecord>>,
     events: Arc<EventHub>,
+    storage: Option<Arc<StorageManager>>,
+    permit: OwnedSemaphorePermit,
     path: PathBuf,
     range: Option<ByteRange>,
     total_size: u64,
     cancel_token: CancellationToken,
+    pause_requested: Arc<AtomicBool>,
 ) -> Result<BoxByteStream, DropLinkError> {
     let (start, len) = match range {
         Some(r) => (r.start, r.len()),
@@ -493,6 +556,9 @@ pub async fn build_download_stream(
         guard.status = TransferStatus::Transferring;
         guard.bytes_transferred = start;
         guard.error_message = None;
+        if guard.started_at.is_none() {
+            guard.started_at = Some(now_unix_secs());
+        }
         guard.updated_at = now_unix_secs();
         let dto = guard.to_dto();
         let api = guard.to_api_item();
@@ -518,7 +584,10 @@ pub async fn build_download_stream(
         tracker: ProgressTracker::new(start, total_size),
         record,
         events,
+        storage,
+        _permit: permit,
         cancel_token,
+        pause_requested,
         finished: false,
     };
 
@@ -528,6 +597,11 @@ pub async fn build_download_stream(
         }
         if st.cancel_token.is_cancelled() {
             st.finished = true;
+            if st.pause_requested.load(Ordering::SeqCst) {
+                pause_record(&st.record, &st.events, st.bytes_sent_total).await;
+                let err = std::io::Error::new(std::io::ErrorKind::Interrupted, "Transfer paused");
+                return Some((Err(err), st));
+            }
             cancel_record(&st.record, &st.events).await;
             let err = std::io::Error::new(std::io::ErrorKind::Interrupted, "Transfer cancelled");
             return Some((Err(err), st));
@@ -545,6 +619,11 @@ pub async fn build_download_stream(
             biased;
             _ = st.cancel_token.cancelled() => {
                 st.finished = true;
+                if st.pause_requested.load(Ordering::SeqCst) {
+                    pause_record(&st.record, &st.events, st.bytes_sent_total).await;
+                    let err = std::io::Error::new(std::io::ErrorKind::Interrupted, "Transfer paused");
+                    return Some((Err(err), st));
+                }
                 cancel_record(&st.record, &st.events).await;
                 let err = std::io::Error::new(std::io::ErrorKind::Interrupted, "Transfer cancelled");
                 return Some((Err(err), st));

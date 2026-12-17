@@ -10,12 +10,13 @@ use crate::events::EventHub;
 use crate::hotspot;
 use crate::networking;
 use crate::pairing::{PairingManager, PAIRING_TOKEN_TTL_SECS};
-use crate::security::{AuthVerifier, TlsIdentity};
+use crate::security::{generate_random_hex, AuthVerifier, TlsIdentity};
 use crate::server::RunningServer;
 use crate::storage::StorageManager;
 use crate::transfer::TransferManager;
 use crate::types::{
-    AppStateSnapshot, LifecycleState, ServerStatus, TrustedDeviceRecord,
+    AppStateSnapshot, ClipboardEntry, LifecycleState, ServerStatus, SharedLinkEntry,
+    TrustedDeviceRecord, WebReceiverStatus,
 };
 
 pub struct AppState {
@@ -30,6 +31,9 @@ pub struct AppState {
     pub(super) connected_device_id: RwLock<Option<String>>,
     pub(super) ws_connections: RwLock<HashMap<String, Vec<u64>>>,
     pub(super) next_ws_id: AtomicU64,
+    pub clipboard: RwLock<Option<ClipboardEntry>>,
+    pub shared_links: RwLock<Vec<SharedLinkEntry>>,
+    pub web_receiver_pin: RwLock<String>,
 }
 
 impl AuthVerifier for Arc<AppState> {
@@ -41,33 +45,35 @@ impl AuthVerifier for Arc<AppState> {
 impl AppState {
     pub fn initialize_default() -> Result<Arc<Self>, DropLinkError> {
         let storage = StorageManager::load_default()?;
-        let settings = tokio::task::block_in_place(|| {
-            tauri::async_runtime::block_on(storage.get_settings())
+        let (settings, history) = tokio::task::block_in_place(|| {
+            tauri::async_runtime::block_on(async {
+                (storage.get_settings().await, storage.get_history().await)
+            })
         });
-        Ok(Self::from_parts(
-            storage,
-            settings.destination_dir,
-            settings.max_file_size_bytes,
-        ))
+        Ok(Self::from_parts(storage, &settings, history))
     }
 
     pub async fn initialize_with_storage(storage: StorageManager) -> Arc<Self> {
         let settings = storage.get_settings().await;
-        Self::from_parts(storage, settings.destination_dir, settings.max_file_size_bytes)
+        let history = storage.get_history().await;
+        Self::from_parts(storage, &settings, history)
     }
 
     fn from_parts(
         storage: StorageManager,
-        destination_dir: String,
-        max_file_size_bytes: u64,
+        settings: &crate::types::AppSettings,
+        initial_history: Vec<crate::types::TransferDto>,
     ) -> Arc<Self> {
         let events = Arc::new(EventHub::new());
         let storage = Arc::new(storage);
         let pairing = Arc::new(PairingManager::new(PAIRING_TOKEN_TTL_SECS));
-        let transfers = Arc::new(TransferManager::new(
+        let transfers = Arc::new(TransferManager::new_with_storage(
             events.clone(),
-            max_file_size_bytes,
-            PathBuf::from(destination_dir),
+            settings.max_file_size_bytes,
+            PathBuf::from(&settings.destination_dir),
+            settings.collision_policy,
+            Some(storage.clone()),
+            initial_history,
         ));
 
         Arc::new(Self {
@@ -82,6 +88,9 @@ impl AppState {
             connected_device_id: RwLock::new(None),
             ws_connections: RwLock::new(HashMap::new()),
             next_ws_id: AtomicU64::new(1),
+            clipboard: RwLock::new(None),
+            shared_links: RwLock::new(Vec::new()),
+            web_receiver_pin: RwLock::new(generate_random_hex(4)),
         })
     }
 
@@ -161,6 +170,10 @@ impl AppState {
         let connected_device = trusted_devices.iter().find(|d| d.is_connected).cloned();
         let transfers = self.transfers.list_dtos().await;
         let lifecycle_state = *self.lifecycle_state.read().await;
+        let clipboard = self.clipboard.read().await.clone();
+        let shared_links = self.shared_links.read().await.clone();
+        let sync_rules = self.storage.list_sync_rules().await;
+        let web_receiver = self.web_receiver_status_with(&settings, &server).await;
 
         AppStateSnapshot {
             lifecycle_state,
@@ -172,6 +185,38 @@ impl AppState {
             trusted_devices,
             transfers,
             settings,
+            clipboard,
+            shared_links,
+            web_receiver,
+            sync_rules,
+        }
+    }
+
+    pub async fn web_receiver_status_with(
+        &self,
+        settings: &crate::types::AppSettings,
+        server: &ServerStatus,
+    ) -> WebReceiverStatus {
+        if !settings.web_receiver_enabled {
+            return WebReceiverStatus {
+                enabled: false,
+                url: None,
+                pin: None,
+            };
+        }
+        let pin = self.web_receiver_pin.read().await.clone();
+        let url = if server.running {
+            server
+                .host
+                .as_ref()
+                .map(|h| format!("https://{}:{}/receiver?pin={}", h, server.port, pin))
+        } else {
+            None
+        };
+        WebReceiverStatus {
+            enabled: true,
+            url,
+            pin: Some(pin),
         }
     }
 }

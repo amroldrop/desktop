@@ -4,10 +4,14 @@ use tokio::sync::RwLock;
 
 use crate::error::DropLinkError;
 use crate::security::{protect_bytes, unprotect_bytes};
-use crate::types::{AppSettings, ThemeMode, TrustedDeviceInfo, TrustedDeviceRecord};
+use crate::types::{
+    AppSettings, CollisionPolicy, FolderSyncRule, ThemeMode, TransferDto, TransferStatus,
+    TrustedDeviceInfo, TrustedDeviceRecord,
+};
 
 pub const DEFAULT_PORT: u16 = 52431;
 pub const DEFAULT_MAX_FILE_SIZE_BYTES: u64 = 10 * 1024 * 1024 * 1024; // 10 GiB
+const MAX_PERSISTED_HISTORY_RECORDS: usize = 500;
 
 pub fn default_data_dir() -> PathBuf {
     dirs::data_local_dir()
@@ -39,6 +43,10 @@ impl Default for AppSettings {
             port: DEFAULT_PORT,
             device_name: default_device_name(),
             theme: ThemeMode::System,
+            clipboard_sync_enabled: false,
+            notifications_enabled: true,
+            web_receiver_enabled: false,
+            collision_policy: CollisionPolicy::Rename,
         }
     }
 }
@@ -47,8 +55,12 @@ pub struct StorageManager {
     data_dir: PathBuf,
     settings_path: PathBuf,
     devices_path: PathBuf,
+    history_path: PathBuf,
+    sync_rules_path: PathBuf,
     settings: RwLock<AppSettings>,
     trusted_devices: RwLock<Vec<TrustedDeviceRecord>>,
+    history: RwLock<Vec<TransferDto>>,
+    sync_rules: RwLock<Vec<FolderSyncRule>>,
 }
 
 impl StorageManager {
@@ -60,6 +72,8 @@ impl StorageManager {
         std::fs::create_dir_all(&data_dir)?;
         let settings_path = data_dir.join("settings.json");
         let devices_path = data_dir.join("trusted_devices.dpapi");
+        let history_path = data_dir.join("transfer_history.json");
+        let sync_rules_path = data_dir.join("sync_rules.json");
 
         let settings = if settings_path.exists() {
             let raw = std::fs::read_to_string(&settings_path)?;
@@ -85,12 +99,40 @@ impl StorageManager {
             Vec::new()
         };
 
+        let history: Vec<TransferDto> = if history_path.exists() {
+            let raw = std::fs::read_to_string(&history_path).unwrap_or_default();
+            serde_json::from_str::<Vec<TransferDto>>(&raw)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|t| {
+                    matches!(
+                        t.status,
+                        TransferStatus::Completed | TransferStatus::Failed | TransferStatus::Cancelled
+                    )
+                })
+                .take(MAX_PERSISTED_HISTORY_RECORDS)
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let sync_rules: Vec<FolderSyncRule> = if sync_rules_path.exists() {
+            let raw = std::fs::read_to_string(&sync_rules_path).unwrap_or_default();
+            serde_json::from_str::<Vec<FolderSyncRule>>(&raw).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
         Ok(Self {
             data_dir,
             settings_path,
             devices_path,
+            history_path,
+            sync_rules_path,
             settings: RwLock::new(settings),
             trusted_devices: RwLock::new(trusted_devices),
+            history: RwLock::new(history),
+            sync_rules: RwLock::new(sync_rules),
         })
     }
 
@@ -201,6 +243,67 @@ impl StorageManager {
         let plain = serde_json::to_vec(devices)?;
         let cipher = protect_bytes(&plain)?;
         tokio::fs::write(&self.devices_path, cipher).await?;
+        Ok(())
+    }
+
+    pub async fn get_history(&self) -> Vec<TransferDto> {
+        self.history.read().await.clone()
+    }
+
+    pub async fn record_history_entry(&self, dto: TransferDto) {
+        if !matches!(
+            dto.status,
+            TransferStatus::Completed | TransferStatus::Failed | TransferStatus::Cancelled
+        ) {
+            return;
+        }
+        let mut guard = self.history.write().await;
+        guard.retain(|item| item.transfer_id != dto.transfer_id);
+        guard.insert(0, dto);
+        if guard.len() > MAX_PERSISTED_HISTORY_RECORDS {
+            guard.truncate(MAX_PERSISTED_HISTORY_RECORDS);
+        }
+        let _ = Self::write_json_atomic(&self.history_path, &*guard).await;
+    }
+
+    pub async fn remove_history_entry(&self, transfer_id: &str) {
+        let mut guard = self.history.write().await;
+        let before = guard.len();
+        guard.retain(|item| item.transfer_id != transfer_id);
+        if guard.len() != before {
+            let _ = Self::write_json_atomic(&self.history_path, &*guard).await;
+        }
+    }
+
+    pub async fn clear_history(&self) {
+        let mut guard = self.history.write().await;
+        if !guard.is_empty() {
+            guard.clear();
+            let _ = Self::write_json_atomic(&self.history_path, &*guard).await;
+        }
+    }
+
+    pub async fn list_sync_rules(&self) -> Vec<FolderSyncRule> {
+        self.sync_rules.read().await.clone()
+    }
+
+    pub async fn save_sync_rules(&self, rules: Vec<FolderSyncRule>) -> Result<(), DropLinkError> {
+        Self::write_json_atomic(&self.sync_rules_path, &rules).await?;
+        *self.sync_rules.write().await = rules;
+        Ok(())
+    }
+
+    async fn write_json_atomic<T: serde::Serialize + ?Sized>(
+        path: &Path,
+        value: &T,
+    ) -> Result<(), DropLinkError> {
+        let bytes = serde_json::to_vec(value)?;
+        let tmp_path = path.with_extension("json.tmp");
+        tokio::fs::write(&tmp_path, bytes).await?;
+        if tokio::fs::rename(&tmp_path, path).await.is_err() {
+            let _ = tokio::fs::remove_file(path).await;
+            tokio::fs::rename(&tmp_path, path).await?;
+        }
         Ok(())
     }
 }

@@ -15,6 +15,7 @@ use tokio::task::JoinHandle;
 use crate::commands::state::AppState;
 use crate::error::DropLinkError;
 use crate::security::TlsIdentity;
+use crate::web_receiver;
 
 pub struct RunningServer {
     pub addr: SocketAddr,
@@ -32,6 +33,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/v1/transfers/{id}/upload",
             post(transfer_handlers::upload_transfer_handler),
         )
+        .route(
+            "/receiver/upload",
+            post(web_receiver::receiver_upload_handler),
+        )
         .layer(DefaultBodyLimit::disable());
 
     Router::new()
@@ -39,6 +44,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/health", get(auth_handlers::health_handler))
         .route("/api/v1/pair", post(auth_handlers::pair_handler))
         .route("/api/v1/reconnect", post(auth_handlers::reconnect_handler))
+        // Opt-in PIN-gated Web Receiver
+        .route("/receiver", get(web_receiver::receiver_page_handler))
         // WebSocket endpoint (accepts Authorization: Bearer or ?token=)
         .route("/api/v1/events", get(ws::ws_events_handler))
         // Protected session & device management
@@ -47,6 +54,20 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/devices/{id}",
             delete(auth_handlers::revoke_device_handler),
+        )
+        // Protected clipboard, links, and folder sync foundation
+        .route(
+            "/api/v1/clipboard",
+            get(auth_handlers::get_clipboard_handler)
+                .post(auth_handlers::post_clipboard_handler),
+        )
+        .route(
+            "/api/v1/links",
+            get(auth_handlers::list_links_handler).post(auth_handlers::post_link_handler),
+        )
+        .route(
+            "/api/v1/sync/manifest",
+            get(auth_handlers::get_sync_manifest_handler),
         )
         // Protected transfers
         .route(
@@ -62,6 +83,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/transfers/{id}/cancel",
             post(transfer_handlers::cancel_transfer_handler),
+        )
+        .route(
+            "/api/v1/transfers/{id}/pause",
+            post(transfer_handlers::pause_transfer_handler),
+        )
+        .route(
+            "/api/v1/transfers/{id}/resume",
+            post(transfer_handlers::resume_transfer_handler),
         )
         .route(
             "/api/v1/transfers/{id}/retry",

@@ -6,11 +6,14 @@ use std::sync::Arc;
 
 use tauri::State;
 
+use crate::clipboard;
 use crate::hotspot;
 use crate::networking;
+use crate::security::{generate_random_hex, generate_transfer_id};
 use crate::types::{
-    AppSettings, AppStateSnapshot, HotspotStatus, LifecycleState, NetworkDiagnostics,
-    PairingSessionInfo, ServerStatus, TransferDto, TrustedDeviceInfo,
+    now_unix_secs, AppSettings, AppStateSnapshot, ClipboardEntry, FolderSyncRule, HotspotStatus,
+    LifecycleState, NetworkDiagnostics, PairingSessionInfo, ServerStatus, SharedLinkEntry,
+    TransferDto, TrustedDeviceInfo, WebReceiverStatus,
 };
 use state::AppState;
 
@@ -191,6 +194,44 @@ pub async fn retry_transfer(
 }
 
 #[tauri::command]
+pub async fn pause_transfer(
+    state: State<'_, Arc<AppState>>,
+    transfer_id: String,
+) -> Result<TransferDto, String> {
+    let dto = state
+        .transfers
+        .pause_transfer(&transfer_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    state.refresh_transfer_lifecycle().await;
+    Ok(dto)
+}
+
+#[tauri::command]
+pub async fn resume_transfer(
+    state: State<'_, Arc<AppState>>,
+    transfer_id: String,
+) -> Result<TransferDto, String> {
+    state
+        .transfers
+        .resume_transfer(&transfer_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn prioritize_transfer(
+    state: State<'_, Arc<AppState>>,
+    transfer_id: String,
+) -> Result<TransferDto, String> {
+    state
+        .transfers
+        .prioritize_transfer(&transfer_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn remove_transfer(
     state: State<'_, Arc<AppState>>,
     transfer_id: String,
@@ -230,9 +271,157 @@ pub async fn update_settings(
         .update_limits(
             PathBuf::from(&saved.destination_dir),
             saved.max_file_size_bytes,
+            saved.collision_policy,
         )
         .await;
     Ok(saved)
+}
+
+#[tauri::command]
+pub async fn sync_clipboard_to_devices(
+    state: State<'_, Arc<AppState>>,
+    text: Option<String>,
+) -> Result<ClipboardEntry, String> {
+    let settings = state.storage.get_settings().await;
+    if !settings.clipboard_sync_enabled {
+        return Err("Enable Clipboard Sync in Settings before sharing clipboard text.".to_string());
+    }
+    let resolved = match text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+        Some(t) => t,
+        None => tokio::task::spawn_blocking(clipboard::read_system_clipboard_text)
+            .await
+            .map_err(|e| format!("Clipboard read failed: {e}"))?
+            .map_err(|e| e.to_string())?
+            .filter(|t| !t.is_empty())
+            .ok_or_else(|| "Windows clipboard has no text to share.".to_string())?,
+    };
+    if resolved.len() > clipboard::MAX_CLIPBOARD_TEXT_BYTES {
+        return Err(format!(
+            "Clipboard text exceeds {} bytes",
+            clipboard::MAX_CLIPBOARD_TEXT_BYTES
+        ));
+    }
+    let entry = ClipboardEntry {
+        text: resolved,
+        source_device: settings.device_name,
+        updated_at: now_unix_secs(),
+    };
+    *state.clipboard.write().await = Some(entry.clone());
+    state.events.emit_clipboard_updated(&entry);
+    Ok(entry)
+}
+
+#[tauri::command]
+pub async fn apply_received_clipboard(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let settings = state.storage.get_settings().await;
+    if !settings.clipboard_sync_enabled {
+        return Err("Clipboard Sync is disabled in Settings.".to_string());
+    }
+    let text = state
+        .clipboard
+        .read()
+        .await
+        .as_ref()
+        .map(|c| c.text.clone())
+        .ok_or_else(|| "No received clipboard text available.".to_string())?;
+    tokio::task::spawn_blocking(move || clipboard::write_system_clipboard_text(&text))
+        .await
+        .map_err(|e| format!("Clipboard write failed: {e}"))?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn share_link_to_devices(
+    state: State<'_, Arc<AppState>>,
+    url: String,
+    title: Option<String>,
+) -> Result<SharedLinkEntry, String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) || trimmed.len() > 4096 {
+        return Err("Please enter a valid http:// or https:// URL.".to_string());
+    }
+    let settings = state.storage.get_settings().await;
+    let entry = SharedLinkEntry {
+        link_id: generate_transfer_id(),
+        url: trimmed.to_string(),
+        title: title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+        source_device: settings.device_name,
+        created_at: now_unix_secs(),
+    };
+    {
+        let mut guard = state.shared_links.write().await;
+        guard.insert(0, entry.clone());
+        if guard.len() > 100 {
+            guard.truncate(100);
+        }
+    }
+    state.events.emit_link_shared(&entry);
+    Ok(entry)
+}
+
+#[tauri::command]
+pub async fn regenerate_web_receiver_pin(
+    state: State<'_, Arc<AppState>>,
+) -> Result<WebReceiverStatus, String> {
+    let next_pin = generate_random_hex(4);
+    *state.web_receiver_pin.write().await = next_pin;
+    let settings = state.storage.get_settings().await;
+    let server = state.server_status().await;
+    Ok(state.web_receiver_status_with(&settings, &server).await)
+}
+
+#[tauri::command]
+pub async fn save_sync_rules(
+    state: State<'_, Arc<AppState>>,
+    rules: Vec<FolderSyncRule>,
+) -> Result<Vec<FolderSyncRule>, String> {
+    state
+        .storage
+        .save_sync_rules(rules.clone())
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(rules)
+}
+
+#[tauri::command]
+pub async fn export_diagnostics_report(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    let snapshot = state.get_snapshot().await;
+    // Strip any session tokens / web receiver PINs — never include credentials in exported diagnostics.
+    let report = serde_json::json!({
+        "generatedAt": now_unix_secs(),
+        "appVersion": env!("CARGO_PKG_VERSION"),
+        "lifecycleState": snapshot.lifecycle_state,
+        "hotspot": {
+            "state": snapshot.hotspot.state,
+            "isAvailable": snapshot.hotspot.is_available,
+            "isEnabled": snapshot.hotspot.is_enabled,
+            "canStartProgrammatically": snapshot.hotspot.can_start_programmatically,
+            "ssid": snapshot.hotspot.ssid,
+            "clientCount": snapshot.hotspot.client_count,
+            "capabilityStatus": snapshot.hotspot.capability_status,
+            "tetheringOperationalState": snapshot.hotspot.tethering_operational_state,
+            "message": snapshot.hotspot.message,
+        },
+        "network": snapshot.network,
+        "server": {
+            "running": snapshot.server.running,
+            "host": snapshot.server.host,
+            "port": snapshot.server.port,
+            "startedAt": snapshot.server.started_at,
+            "error": snapshot.server.error,
+        },
+        "trustedDeviceCount": snapshot.trusted_devices.len(),
+        "transferCount": snapshot.transfers.len(),
+        "settings": {
+            "port": snapshot.settings.port,
+            "maxFileSizeBytes": snapshot.settings.max_file_size_bytes,
+            "clipboardSyncEnabled": snapshot.settings.clipboard_sync_enabled,
+            "notificationsEnabled": snapshot.settings.notifications_enabled,
+            "webReceiverEnabled": snapshot.settings.web_receiver_enabled,
+            "collisionPolicy": snapshot.settings.collision_policy,
+        }
+    });
+    serde_json::to_string_pretty(&report).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

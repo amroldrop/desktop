@@ -120,6 +120,7 @@ async fn test_streaming_upload_and_duplicate_commit() {
             mime_type: Some("application/octet-stream".into()),
             direction: Some(ApiTransferDirection::Upload),
             sha256: Some(expected_sha.clone()),
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -157,6 +158,7 @@ async fn test_streaming_upload_and_duplicate_commit() {
             mime_type: None,
             direction: Some(ApiTransferDirection::Upload),
             sha256: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -188,6 +190,7 @@ async fn test_upload_sha256_mismatch_rejects_and_cleans_part() {
             mime_type: None,
             direction: Some(ApiTransferDirection::Upload),
             sha256: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -224,6 +227,7 @@ async fn test_upload_resume_with_x_offset() {
             mime_type: None,
             direction: Some(ApiTransferDirection::Upload),
             sha256: Some(expected_sha.clone()),
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -316,6 +320,7 @@ async fn test_upload_cancellation_cleans_up_part_file() {
             mime_type: None,
             direction: Some(ApiTransferDirection::Upload),
             sha256: None,
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -340,4 +345,132 @@ async fn test_upload_cancellation_cleans_up_part_file() {
     assert!(matches!(upload_res, Err(DropLinkError::Cancelled)));
     assert!(!tmp.path().join("cancel_me.bin").exists());
     assert!(!tmp.path().join("cancel_me.bin.part").exists());
+}
+
+#[tokio::test]
+async fn test_folder_relative_path_security_and_recursive_queue() {
+    let tmp = TempDir::new().unwrap();
+    let src_root = TempDir::new().unwrap();
+    let mgr = make_manager(&tmp);
+
+    // Reject traversal / invalid relative paths
+    assert!(matches!(
+        sanitize_relative_path("photos/../secret.jpg"),
+        Err(DropLinkError::InvalidFilename(_))
+    ));
+    assert!(matches!(
+        sanitize_relative_path("/etc/passwd"),
+        Err(DropLinkError::InvalidFilename(_))
+    ));
+    assert!(matches!(
+        sanitize_relative_path(r"sub\file.txt"),
+        Err(DropLinkError::InvalidFilename(_))
+    ));
+    assert!(matches!(
+        sanitize_relative_path("C:evil.txt"),
+        Err(DropLinkError::InvalidFilename(_))
+    ));
+
+    // Create a nested folder tree to queue recursively
+    let album = src_root.path().join("TripPhotos");
+    let nested = album.join("Day1");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(album.join("cover.jpg"), b"cover-bytes").unwrap();
+    std::fs::write(nested.join("img01.jpg"), b"img01-bytes").unwrap();
+
+    let queued = mgr
+        .queue_desktop_files(vec![album.to_string_lossy().to_string()])
+        .await
+        .unwrap();
+    assert_eq!(queued.len(), 2);
+    let rels: Vec<_> = queued
+        .iter()
+        .filter_map(|d| d.relative_path.as_deref())
+        .collect();
+    assert!(rels.contains(&"TripPhotos/cover.jpg"));
+    assert!(rels.contains(&"TripPhotos/Day1/img01.jpg"));
+    assert!(queued.iter().all(|d| d.batch_id.is_some()));
+
+    // Upload with relative_path stores safely under nested destination subdir
+    let payload = b"nested-upload-payload";
+    let expected_sha = sha256_of(payload);
+    let up = mgr
+        .create_api_transfer(CreateTransferRequest {
+            file_name: "img01.jpg".into(),
+            file_size: payload.len() as u64,
+            direction: Some(ApiTransferDirection::Upload),
+            sha256: Some(expected_sha.clone()),
+            relative_path: Some("TripPhotos/Day1/img01.jpg".into()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let done = mgr
+        .handle_upload_stream(
+            &up.transfer_id,
+            stream::iter(vec![Ok::<_, Infallible>(Bytes::from_static(payload))]),
+            Some(expected_sha),
+            0,
+        )
+        .await
+        .unwrap();
+    assert_eq!(done.status, TransferStatus::Completed);
+    assert_eq!(
+        std::fs::read(tmp.path().join("TripPhotos").join("Day1").join("img01.jpg")).unwrap(),
+        payload
+    );
+}
+
+#[tokio::test]
+async fn test_pause_and_resume_preserves_part_and_completes() {
+    let tmp = TempDir::new().unwrap();
+    let mgr = Arc::new(make_manager(&tmp));
+
+    let payload = b"hello-pause-resume-world";
+    let expected_sha = sha256_of(payload);
+    let created = mgr
+        .create_api_transfer(CreateTransferRequest {
+            file_name: "pause_me.bin".into(),
+            file_size: payload.len() as u64,
+            direction: Some(ApiTransferDirection::Upload),
+            sha256: Some(expected_sha),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, Infallible>>(4);
+    let split = 10usize;
+    tx.send(Ok(Bytes::copy_from_slice(&payload[..split])))
+        .await
+        .unwrap();
+
+    let mgr_clone = mgr.clone();
+    let id_clone = created.transfer_id.clone();
+    let upload_task = tokio::spawn(async move {
+        let body = stream::unfold(rx, |mut r| async move { r.recv().await.map(|item| (item, r)) });
+        mgr_clone
+            .handle_upload_stream(&id_clone, body, None, 0)
+            .await
+    });
+
+    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    let paused = mgr.pause_transfer(&created.transfer_id).await.unwrap();
+    assert_eq!(paused.status, TransferStatus::Paused);
+    let _ = upload_task.await.unwrap();
+    assert!(tmp.path().join("pause_me.bin.part").exists());
+
+    let resumed = mgr.resume_transfer(&created.transfer_id).await.unwrap();
+    assert_eq!(resumed.status, TransferStatus::Pending);
+
+    let rest = stream::iter(vec![Ok::<_, Infallible>(Bytes::copy_from_slice(
+        &payload[split..],
+    ))]);
+    let done = mgr
+        .handle_upload_stream(&created.transfer_id, rest, None, split as u64)
+        .await
+        .unwrap();
+    assert_eq!(done.status, TransferStatus::Completed);
+    assert!(done.sha256_verified);
+    assert_eq!(std::fs::read(tmp.path().join("pause_me.bin")).unwrap(), payload);
 }

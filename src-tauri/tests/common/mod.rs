@@ -102,6 +102,7 @@ pub async fn setup_test_server() -> (TempDir, Arc<AppState>, reqwest::Client, St
             port: 52431,
             device_name: "TestWinPC".to_string(),
             theme: ThemeMode::System,
+            ..Default::default()
         })
         .await
         .expect("update settings");

@@ -5,8 +5,8 @@ use tauri::Emitter;
 use tokio::sync::broadcast;
 
 use crate::types::{
-    now_unix_secs, ApiDeviceInfo, HotspotStatus, LifecycleState, PairingSessionInfo, TransferDto,
-    TransferItem, TrustedDeviceInfo, WsEventEnvelope,
+    now_unix_secs, ApiDeviceInfo, ClipboardEntry, HotspotStatus, LifecycleState, PairingSessionInfo,
+    SharedLinkEntry, TransferDto, TransferItem, TrustedDeviceInfo, WsEventEnvelope,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -143,5 +143,15 @@ impl EventHub {
                 message: message.to_string(),
             },
         );
+    }
+
+    pub fn emit_clipboard_updated(&self, entry: &ClipboardEntry) {
+        self.emit_tauri("droplink://clipboard-updated", entry.clone());
+        self.emit_ws("clipboard_updated", entry.clone());
+    }
+
+    pub fn emit_link_shared(&self, entry: &SharedLinkEntry) {
+        self.emit_tauri("droplink://link-shared", entry.clone());
+        self.emit_ws("link_shared", entry.clone());
     }
 }

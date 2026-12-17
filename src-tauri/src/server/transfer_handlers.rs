@@ -90,6 +90,25 @@ pub async fn retry_transfer_handler(
     Ok(Json(TransferItemResponse { transfer }))
 }
 
+pub async fn pause_transfer_handler(
+    State(state): State<Arc<AppState>>,
+    _auth: AuthenticatedDevice,
+    Path(id): Path<String>,
+) -> Result<Json<TransferItemResponse>, DropLinkError> {
+    let transfer = state.transfers.pause_transfer_api(&id).await?;
+    state.refresh_transfer_lifecycle().await;
+    Ok(Json(TransferItemResponse { transfer }))
+}
+
+pub async fn resume_transfer_handler(
+    State(state): State<Arc<AppState>>,
+    _auth: AuthenticatedDevice,
+    Path(id): Path<String>,
+) -> Result<Json<TransferItemResponse>, DropLinkError> {
+    let transfer = state.transfers.resume_transfer_api(&id).await?;
+    Ok(Json(TransferItemResponse { transfer }))
+}
+
 pub async fn upload_transfer_handler(
     State(state): State<Arc<AppState>>,
     _auth: AuthenticatedDevice,

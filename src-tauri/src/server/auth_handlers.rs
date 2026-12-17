@@ -4,11 +4,13 @@ use axum::extract::{Path, State};
 use axum::Json;
 use serde::Serialize;
 
+use crate::clipboard;
 use crate::commands::state::AppState;
 use crate::error::DropLinkError;
 use crate::pairing::{PairRequest, PairResponse, ReconnectRequest};
-use crate::security::AuthenticatedDevice;
-use crate::types::{now_unix_secs, ApiDeviceInfo};
+use crate::security::{generate_transfer_id, AuthenticatedDevice};
+use crate::types::{now_unix_secs, ApiDeviceInfo, ClipboardEntry, FolderSyncRule, SharedLinkEntry};
+use serde::Deserialize;
 
 #[derive(Debug, Serialize)]
 pub struct HealthResponse {
@@ -18,6 +20,7 @@ pub struct HealthResponse {
     pub device_name: String,
     pub fingerprint: Option<String>,
     pub timestamp: u64,
+    pub capabilities: Vec<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -54,6 +57,14 @@ pub async fn health_handler(State(state): State<Arc<AppState>>) -> Json<HealthRe
         device_name: settings.device_name,
         fingerprint: server.fingerprint,
         timestamp: now_unix_secs(),
+        capabilities: vec![
+            "transfer_v1",
+            "pause_resume",
+            "folder_batch",
+            "clipboard_sync",
+            "link_share",
+            "web_receiver_ready",
+        ],
     })
 }
 
@@ -133,4 +144,132 @@ pub async fn revoke_device_handler(
         revoked: true,
         device_id: id,
     }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ClipboardPostRequest {
+    pub text: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ClipboardResponse {
+    pub enabled: bool,
+    pub clipboard: Option<ClipboardEntry>,
+}
+
+pub async fn get_clipboard_handler(
+    State(state): State<Arc<AppState>>,
+    _auth: AuthenticatedDevice,
+) -> Result<Json<ClipboardResponse>, DropLinkError> {
+    let settings = state.storage.get_settings().await;
+    if !settings.clipboard_sync_enabled {
+        return Err(DropLinkError::Forbidden(
+            "Clipboard synchronization is disabled on the Windows host".into(),
+        ));
+    }
+    let current = state.clipboard.read().await.clone();
+    Ok(Json(ClipboardResponse {
+        enabled: true,
+        clipboard: current,
+    }))
+}
+
+pub async fn post_clipboard_handler(
+    State(state): State<Arc<AppState>>,
+    auth: AuthenticatedDevice,
+    Json(req): Json<ClipboardPostRequest>,
+) -> Result<Json<ClipboardResponse>, DropLinkError> {
+    let settings = state.storage.get_settings().await;
+    if !settings.clipboard_sync_enabled {
+        return Err(DropLinkError::Forbidden(
+            "Clipboard synchronization is disabled on the Windows host".into(),
+        ));
+    }
+    if req.text.len() > clipboard::MAX_CLIPBOARD_TEXT_BYTES {
+        return Err(DropLinkError::PayloadTooLarge(format!(
+            "Clipboard text exceeds {} bytes",
+            clipboard::MAX_CLIPBOARD_TEXT_BYTES
+        )));
+    }
+    let text_for_win = req.text.clone();
+    let _ = tokio::task::spawn_blocking(move || clipboard::write_system_clipboard_text(&text_for_win))
+        .await;
+
+    let entry = ClipboardEntry {
+        text: req.text,
+        source_device: auth.device.device_name,
+        updated_at: now_unix_secs(),
+    };
+    *state.clipboard.write().await = Some(entry.clone());
+    state.events.emit_clipboard_updated(&entry);
+    Ok(Json(ClipboardResponse {
+        enabled: true,
+        clipboard: Some(entry),
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ShareLinkRequest {
+    pub url: String,
+    pub title: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LinkListResponse {
+    pub links: Vec<SharedLinkEntry>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct LinkResponse {
+    pub link: SharedLinkEntry,
+}
+
+pub async fn list_links_handler(
+    State(state): State<Arc<AppState>>,
+    _auth: AuthenticatedDevice,
+) -> Json<LinkListResponse> {
+    let links = state.shared_links.read().await.clone();
+    Json(LinkListResponse { links })
+}
+
+pub async fn post_link_handler(
+    State(state): State<Arc<AppState>>,
+    auth: AuthenticatedDevice,
+    Json(req): Json<ShareLinkRequest>,
+) -> Result<Json<LinkResponse>, DropLinkError> {
+    let trimmed = req.url.trim();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) || trimmed.len() > 4096 {
+        return Err(DropLinkError::BadRequest(
+            "Shared link must be a valid http:// or https:// URL".into(),
+        ));
+    }
+    let entry = SharedLinkEntry {
+        link_id: generate_transfer_id(),
+        url: trimmed.to_string(),
+        title: req.title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
+        source_device: auth.device.device_name,
+        created_at: now_unix_secs(),
+    };
+    {
+        let mut guard = state.shared_links.write().await;
+        guard.insert(0, entry.clone());
+        if guard.len() > 100 {
+            guard.truncate(100);
+        }
+    }
+    state.events.emit_link_shared(&entry);
+    Ok(Json(LinkResponse { link: entry }))
+}
+
+#[derive(Debug, Serialize)]
+pub struct SyncManifestResponse {
+    pub rules: Vec<FolderSyncRule>,
+}
+
+pub async fn get_sync_manifest_handler(
+    State(state): State<Arc<AppState>>,
+    _auth: AuthenticatedDevice,
+) -> Json<SyncManifestResponse> {
+    let rules = state.storage.list_sync_rules().await;
+    Json(SyncManifestResponse { rules })
 }

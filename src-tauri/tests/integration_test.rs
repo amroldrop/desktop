@@ -328,6 +328,7 @@ async fn real_interface_binding_hotspot_diagnostics_and_multi_mb_speed() {
             port: 52431,
             device_name: "RealBindWinPC".to_string(),
             theme: droplink_lib::types::ThemeMode::System,
+            ..Default::default()
         })
         .await
         .expect("update settings");
@@ -422,6 +423,101 @@ async fn real_interface_binding_hotspot_diagnostics_and_multi_mb_speed() {
     println!("Observed 16 MiB TLS streaming upload speed over {target_host}: {up_mbps:.2} MB/s");
     assert_eq!(up_res["transfer"]["status"], "completed");
     assert_eq!(up_res["transfer"]["sha256_verified"], true);
+
+    assert!(!state.stop_server().await.running);
+}
+
+#[tokio::test]
+async fn ecosystem_clipboard_links_and_web_receiver_permissions() {
+    let (temp, state, client, base_url, _fingerprint) = common::setup_test_server().await;
+    let session = state.regenerate_pairing_session().await.unwrap();
+    let pair_resp: Value = client
+        .post(format!("{base_url}/api/v1/pair"))
+        .json(&json!({
+            "session_id": session.session_id,
+            "token": session.token,
+            "device_id": "eco-android-1",
+            "device_name": "Pixel 9",
+            "platform": "android"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let auth_token = pair_resp["auth_token"].as_str().unwrap().to_string();
+
+    // 1. Clipboard sync is disabled by default -> 403 Forbidden
+    let clip_forbidden = client
+        .get(format!("{base_url}/api/v1/clipboard"))
+        .bearer_auth(&auth_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(clip_forbidden.status(), 403);
+
+    // Enable clipboard sync + web receiver in settings
+    let mut settings = state.storage.get_settings().await;
+    settings.clipboard_sync_enabled = true;
+    settings.web_receiver_enabled = true;
+    state.storage.update_settings(settings).await.unwrap();
+
+    let clip_post = client
+        .post(format!("{base_url}/api/v1/clipboard"))
+        .bearer_auth(&auth_token)
+        .json(&json!({ "text": "Hello from Android" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(clip_post.status(), 200);
+    let clip_body: Value = clip_post.json().await.unwrap();
+    assert_eq!(clip_body["clipboard"]["text"], "Hello from Android");
+
+    // 2. Link sharing rejects non-http schemes and accepts https://
+    let bad_link = client
+        .post(format!("{base_url}/api/v1/links"))
+        .bearer_auth(&auth_token)
+        .json(&json!({ "url": "javascript:alert(1)" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_link.status(), 400);
+
+    let good_link = client
+        .post(format!("{base_url}/api/v1/links"))
+        .bearer_auth(&auth_token)
+        .json(&json!({ "url": "https://amroldrop.github.io/web-ui/", "title": "AmrolDrop" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(good_link.status(), 200);
+
+    // 3. Web receiver requires valid PIN (401 on wrong PIN, 200 on valid PIN)
+    let bad_pin = client
+        .get(format!("{base_url}/receiver?pin=wrongpin"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_pin.status(), 401);
+
+    let pin = state.web_receiver_pin.read().await.clone();
+    let up_web = client
+        .post(format!(
+            "{base_url}/receiver/upload?pin={pin}&file_name=browser_note.txt&file_size=11"
+        ))
+        .body("hello world")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(up_web.status(), 200);
+    let web_json: Value = up_web.json().await.unwrap();
+    assert_eq!(web_json["transfer"]["status"], "completed");
+
+    // 4. Persistent history survives StorageManager reload
+    let reloaded = droplink_lib::storage::StorageManager::load_from_dir(temp.path().join("data")).unwrap();
+    let hist = reloaded.get_history().await;
+    assert!(hist.iter().any(|h| h.file_name == "browser_note.txt"));
 
     assert!(!state.stop_server().await.running);
 }

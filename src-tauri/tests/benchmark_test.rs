@@ -229,6 +229,7 @@ async fn benchmark_buffers_throughput_and_memory() {
             port: 52431,
             device_name: "BenchWinPC".to_string(),
             theme: ThemeMode::System,
+            ..Default::default()
         })
         .await
         .unwrap();
