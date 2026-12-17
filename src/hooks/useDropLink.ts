@@ -192,7 +192,11 @@ export function useDropLink() {
           },
         });
 
-        const all = [u1, u2, u3, u4, u5, u6, u7, u8, u9, u10];
+        const u11 = await tauriApi.onSyncRulesUpdated((syncRules) => {
+          setState((prev) => (prev ? { ...prev, syncRules } : prev));
+        });
+
+        const all = [u1, u2, u3, u4, u5, u6, u7, u8, u9, u10, u11];
         if (cancelled) {
           all.forEach((u) => u());
         } else {
@@ -500,9 +504,9 @@ export function useDropLink() {
   );
 
   const syncClipboard = useCallback(
-    async (text?: string) => {
+    async (text?: string, preferImage?: boolean) => {
       const entry = await runAction("syncClipboard", () =>
-        tauriApi.syncClipboardToDevices(text),
+        tauriApi.syncClipboardToDevices(text, preferImage),
       );
       if (entry) {
         setState((prev) => (prev ? { ...prev, clipboard: entry } : prev));
@@ -550,6 +554,56 @@ export function useDropLink() {
     return runAction("exportDiagnostics", () => tauriApi.exportDiagnosticsReport());
   }, [runAction]);
 
+  const addSyncRule = useCallback(
+    async (localDir: string, remoteLabel: string) => {
+      const rules = await runAction("addSyncRule", () =>
+        tauriApi.addSyncRule(localDir, remoteLabel),
+      );
+      if (rules) {
+        setState((prev) => (prev ? { ...prev, syncRules: rules } : prev));
+      }
+      return rules;
+    },
+    [runAction],
+  );
+
+  const toggleSyncRule = useCallback(
+    async (ruleId: string, paused: boolean) => {
+      const rules = await runAction(`toggleSync:${ruleId}`, () =>
+        tauriApi.toggleSyncRule(ruleId, paused),
+      );
+      if (rules) {
+        setState((prev) => (prev ? { ...prev, syncRules: rules } : prev));
+      }
+      return rules;
+    },
+    [runAction],
+  );
+
+  const removeSyncRule = useCallback(
+    async (ruleId: string) => {
+      const rules = await runAction(`removeSync:${ruleId}`, () =>
+        tauriApi.removeSyncRule(ruleId),
+      );
+      if (rules) {
+        setState((prev) => (prev ? { ...prev, syncRules: rules } : prev));
+      }
+      return rules;
+    },
+    [runAction],
+  );
+
+  const triggerSyncRule = useCallback(
+    async (ruleId: string) => {
+      return runAction(`triggerSync:${ruleId}`, () => tauriApi.triggerSyncRule(ruleId));
+    },
+    [runAction],
+  );
+
+  const openDropZone = useCallback(async () => {
+    await runAction("openDropZone", () => tauriApi.openDropZone());
+  }, [runAction]);
+
   return {
     state,
     loading,
@@ -584,5 +638,10 @@ export function useDropLink() {
     shareLink,
     regenerateWebReceiverPin,
     exportDiagnosticsReport,
+    addSyncRule,
+    toggleSyncRule,
+    removeSyncRule,
+    triggerSyncRule,
+    openDropZone,
   };
 }

@@ -134,13 +134,21 @@ export interface AppSettings {
   deviceName: string;
   theme: ThemeMode;
   clipboardSyncEnabled?: boolean;
+  clipboardImageSyncEnabled?: boolean;
+  clipboardMaxImageBytes?: number;
   notificationsEnabled?: boolean;
   webReceiverEnabled?: boolean;
   collisionPolicy?: CollisionPolicy;
+  speedLimitMbPerSec?: number;
+  contextMenuEnabled?: boolean;
 }
 
 export interface ClipboardEntry {
+  contentType?: "text" | "image";
   text: string;
+  imageBase64?: string | null;
+  mimeType?: string | null;
+  byteSize?: number;
   sourceDevice: string;
   updatedAt: number;
 }
@@ -163,9 +171,13 @@ export interface FolderSyncRule {
   ruleId: string;
   localDir: string;
   remoteLabel: string;
+  remoteUri?: string | null;
   direction: string;
   enabled: boolean;
+  paused?: boolean;
   lastSyncAt: number | null;
+  filesSynced?: number;
+  lastError?: string | null;
 }
 
 export interface AppStateSnapshot {

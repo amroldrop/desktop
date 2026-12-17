@@ -154,12 +154,47 @@ async fn pause_record(
     events.emit_transfer_updated(&dto, &api, Some("transfer_paused"));
 }
 
+pub struct BandwidthThrottle {
+    limit_bytes_per_sec: u64,
+    window_start: Instant,
+    bytes_in_window: u64,
+}
+
+impl BandwidthThrottle {
+    pub fn new(limit_bytes_per_sec: u64) -> Self {
+        Self {
+            limit_bytes_per_sec,
+            window_start: Instant::now(),
+            bytes_in_window: 0,
+        }
+    }
+
+    pub async fn consume(&mut self, bytes: usize) {
+        if self.limit_bytes_per_sec == 0 || bytes == 0 {
+            return;
+        }
+        self.bytes_in_window = self.bytes_in_window.saturating_add(bytes as u64);
+        let expected_secs = self.bytes_in_window as f64 / self.limit_bytes_per_sec as f64;
+        let elapsed = self.window_start.elapsed().as_secs_f64();
+        if expected_secs > elapsed {
+            let sleep_dur = Duration::from_secs_f64((expected_secs - elapsed).min(2.0));
+            tokio::time::sleep(sleep_dur).await;
+        }
+        if self.window_start.elapsed() >= Duration::from_secs(1) {
+            self.window_start = Instant::now();
+            self.bytes_in_window = 0;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub async fn execute_upload_stream<S, B, E>(
     record: Arc<RwLock<TransferRecord>>,
     events: Arc<EventHub>,
     dest_dir: PathBuf,
     max_file_size_bytes: u64,
     collision_policy: CollisionPolicy,
+    speed_limit_bytes_per_sec: u64,
     body_stream: S,
     expected_sha256: Option<String>,
     offset: u64,
@@ -270,6 +305,7 @@ where
     let mut hasher = if offset == 0 { Some(Sha256Hasher::new()) } else { None };
     let mut total_written = offset;
     let mut tracker = ProgressTracker::new(offset, declared_size);
+    let mut throttle = BandwidthThrottle::new(speed_limit_bytes_per_sec);
 
     tokio::pin!(body_stream);
 
@@ -340,6 +376,7 @@ where
             h.update(bytes);
         }
         total_written = next_total;
+        throttle.consume(bytes.len()).await;
 
         if tracker.should_emit() {
             let (speed, eta) = tracker.metrics(total_written);
@@ -453,6 +490,7 @@ struct DownloadStreamState {
     total_size: u64,
     full_file_hasher: Option<Sha256Hasher>,
     tracker: ProgressTracker,
+    throttle: BandwidthThrottle,
     record: Arc<RwLock<TransferRecord>>,
     events: Arc<EventHub>,
     storage: Option<Arc<StorageManager>>,
@@ -538,6 +576,7 @@ pub async fn build_download_stream(
     path: PathBuf,
     range: Option<ByteRange>,
     total_size: u64,
+    speed_limit_bytes_per_sec: u64,
     cancel_token: CancellationToken,
     pause_requested: Arc<AtomicBool>,
 ) -> Result<BoxByteStream, DropLinkError> {
@@ -582,6 +621,7 @@ pub async fn build_download_stream(
         total_size,
         full_file_hasher,
         tracker: ProgressTracker::new(start, total_size),
+        throttle: BandwidthThrottle::new(speed_limit_bytes_per_sec),
         record,
         events,
         storage,
@@ -650,6 +690,7 @@ pub async fn build_download_stream(
                 }
                 st.remaining -= take_len as u64;
                 st.bytes_sent_total += take_len as u64;
+                st.throttle.consume(take_len).await;
 
                 if st.remaining == 0 {
                     complete_download(&mut st).await;

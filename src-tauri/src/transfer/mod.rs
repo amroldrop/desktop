@@ -42,6 +42,7 @@ pub struct CreateTransferRequest {
     pub relative_path: Option<String>,
     pub batch_id: Option<String>,
     pub priority: Option<i32>,
+    pub rule_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +50,7 @@ struct TransferConfig {
     destination_dir: PathBuf,
     max_file_size_bytes: u64,
     collision_policy: CollisionPolicy,
+    speed_limit_bytes_per_sec: u64,
 }
 
 pub struct TransferRecord {
@@ -70,6 +72,7 @@ pub struct TransferRecord {
     pub(super) eta_seconds: Option<u64>,
     pub(super) supports_range: bool,
     pub(super) local_path: Option<String>,
+    pub(super) target_dir_override: Option<PathBuf>,
     pub(super) final_path: Option<PathBuf>,
     pub(super) part_path: Option<PathBuf>,
     pub(super) error_message: Option<String>,
@@ -160,6 +163,7 @@ impl TransferRecord {
             eta_seconds: dto.eta_seconds,
             supports_range: dto.supports_range,
             local_path: dto.local_path,
+            target_dir_override: None,
             final_path,
             part_path: None,
             error_message: dto.error_message,
@@ -218,6 +222,7 @@ impl TransferManager {
                     destination_dir,
                     max_file_size_bytes,
                     collision_policy,
+                    speed_limit_bytes_per_sec: 0,
                 },
                 entries,
                 order,
@@ -235,6 +240,16 @@ impl TransferManager {
         guard.config.destination_dir = destination_dir;
         guard.config.max_file_size_bytes = max_file_size_bytes;
         guard.config.collision_policy = collision_policy;
+    }
+
+    pub async fn update_speed_limit_mb_per_sec(&self, mb_per_sec: f64) {
+        let bytes = if mb_per_sec.is_finite() && mb_per_sec > 0.0 {
+            (mb_per_sec * 1_048_576.0).round() as u64
+        } else {
+            0
+        };
+        let mut guard = self.store.write().await;
+        guard.config.speed_limit_bytes_per_sec = bytes;
     }
 
     async fn persist_terminal(&self, dto: &TransferDto) {
@@ -256,7 +271,7 @@ impl TransferManager {
         let direction = req.direction.unwrap_or(ApiTransferDirection::Upload);
         let mime_type = io_helpers::guess_mime_type(&clean_name, req.mime_type.as_deref());
 
-        let (dest_dir, max_size, collision_policy) = {
+        let (default_dest_dir, max_size, collision_policy) = {
             let guard = self.store.read().await;
             (
                 guard.config.destination_dir.clone(),
@@ -264,6 +279,24 @@ impl TransferManager {
                 guard.config.collision_policy,
             )
         };
+
+        let mut target_dir_override: Option<PathBuf> = None;
+        if let Some(ref rid) = req.rule_id {
+            if let Some(ref st) = self.storage {
+                let rule = st.get_sync_rule(rid).await.ok_or_else(|| {
+                    DropLinkError::NotFound(format!("Sync rule '{rid}' not found"))
+                })?;
+                if !rule.enabled || rule.paused {
+                    return Err(DropLinkError::Conflict(format!(
+                        "Sync rule '{rid}' is paused or disabled"
+                    )));
+                }
+                let p = PathBuf::from(&rule.local_dir);
+                std::fs::create_dir_all(&p)?;
+                target_dir_override = Some(p);
+            }
+        }
+        let dest_dir = target_dir_override.clone().unwrap_or(default_dest_dir);
 
         if req.file_size > max_size {
             return Err(DropLinkError::PayloadTooLarge(format!(
@@ -306,6 +339,7 @@ impl TransferManager {
                                         eta_seconds: Some(0),
                                         supports_range: true,
                                         local_path: Some(candidate.to_string_lossy().to_string()),
+                                        target_dir_override: target_dir_override.clone(),
                                         final_path: Some(candidate),
                                         part_path: None,
                                         error_message: None,
@@ -357,6 +391,7 @@ impl TransferManager {
             eta_seconds: None,
             supports_range: true,
             local_path: None,
+            target_dir_override,
             final_path: None,
             part_path: None,
             error_message: None,
@@ -439,6 +474,7 @@ impl TransferManager {
                 eta_seconds: None,
                 supports_range: true,
                 local_path: Some(path.to_string_lossy().to_string()),
+                target_dir_override: None,
                 final_path: Some(path.clone()),
                 part_path: None,
                 error_message: None,
@@ -829,23 +865,25 @@ impl TransferManager {
     {
         let rec = self.get_record(transfer_id).await?;
         let normalized_sha = io_helpers::normalize_sha256(expected_sha256.as_deref())?;
-        let (dest_dir, max_size, collision_policy) = {
+        let (default_dest_dir, max_size, collision_policy, speed_limit) = {
             let guard = self.store.read().await;
             (
                 guard.config.destination_dir.clone(),
                 guard.config.max_file_size_bytes,
                 guard.config.collision_policy,
+                guard.config.speed_limit_bytes_per_sec,
             )
         };
 
-        {
+        let dest_dir = {
             let guard = rec.read().await;
             if guard.direction != ApiTransferDirection::Upload {
                 return Err(DropLinkError::BadRequest(
                     "Upload stream is only valid for upload transfers".into(),
                 ));
             }
-        }
+            guard.target_dir_override.clone().unwrap_or(default_dest_dir)
+        };
 
         let _permit = self
             .concurrency_sem
@@ -860,6 +898,7 @@ impl TransferManager {
             dest_dir,
             max_size,
             collision_policy,
+            speed_limit,
             body_stream,
             normalized_sha,
             offset,
@@ -940,6 +979,7 @@ impl TransferManager {
             .await
             .map_err(|_| DropLinkError::Internal("Transfer queue closed".into()))?;
 
+        let speed_limit = self.store.read().await.config.speed_limit_bytes_per_sec;
         let content_length = range.map_or(total_size, |r| r.len());
         let stream = streaming::build_download_stream(
             rec.clone(),
@@ -949,6 +989,7 @@ impl TransferManager {
             file_path,
             range,
             total_size,
+            speed_limit,
             cancel_token,
             pause_requested,
         )

@@ -4,9 +4,11 @@ pub mod state;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use tauri::State;
+use base64::Engine;
+use tauri::{AppHandle, Manager, State};
 
 use crate::clipboard;
+use crate::context_menu;
 use crate::hotspot;
 use crate::networking;
 use crate::security::{generate_random_hex, generate_transfer_id};
@@ -274,6 +276,13 @@ pub async fn update_settings(
             saved.collision_policy,
         )
         .await;
+    state
+        .transfers
+        .update_speed_limit_mb_per_sec(saved.speed_limit_mb_per_sec)
+        .await;
+    if let Err(err) = context_menu::set_context_menu_enabled(saved.context_menu_enabled) {
+        tracing::warn!("Context menu registration update failed: {err}");
+    }
     Ok(saved)
 }
 
@@ -281,34 +290,97 @@ pub async fn update_settings(
 pub async fn sync_clipboard_to_devices(
     state: State<'_, Arc<AppState>>,
     text: Option<String>,
+    prefer_image: Option<bool>,
 ) -> Result<ClipboardEntry, String> {
     let settings = state.storage.get_settings().await;
     if !settings.clipboard_sync_enabled {
-        return Err("Enable Clipboard Sync in Settings before sharing clipboard text.".to_string());
+        return Err("Enable Clipboard Sync in Settings before sharing clipboard content.".to_string());
     }
-    let resolved = match text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
-        Some(t) => t,
+
+    let prefer_img = prefer_image.unwrap_or(false);
+    let max_img_bytes = settings.clipboard_max_image_bytes.max(64 * 1024) as usize;
+
+    // 1) Try image clipboard first when explicitly requested (and enabled)
+    if prefer_img && settings.clipboard_image_sync_enabled && text.is_none() {
+        let img = tokio::task::spawn_blocking(move || clipboard::read_system_clipboard_image(max_img_bytes))
+            .await
+            .map_err(|e| format!("Image clipboard read failed: {e}"))?
+            .map_err(|e| e.to_string())?;
+        if let Some(png_bytes) = img {
+            let byte_size = png_bytes.len() as u64;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+            let entry = ClipboardEntry {
+                content_type: "image".to_string(),
+                text: String::new(),
+                image_base64: Some(b64),
+                mime_type: Some("image/png".to_string()),
+                byte_size,
+                source_device: settings.device_name,
+                updated_at: now_unix_secs(),
+            };
+            *state.clipboard.write().await = Some(entry.clone());
+            state.events.emit_clipboard_updated(&entry);
+            return Ok(entry);
+        }
+    }
+
+    // 2) Try explicit text or system text clipboard
+    let maybe_text = match text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
+        Some(t) => Some(t),
         None => tokio::task::spawn_blocking(clipboard::read_system_clipboard_text)
             .await
             .map_err(|e| format!("Clipboard read failed: {e}"))?
             .map_err(|e| e.to_string())?
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| "Windows clipboard has no text to share.".to_string())?,
+            .filter(|t| !t.is_empty()),
     };
-    if resolved.len() > clipboard::MAX_CLIPBOARD_TEXT_BYTES {
-        return Err(format!(
-            "Clipboard text exceeds {} bytes",
-            clipboard::MAX_CLIPBOARD_TEXT_BYTES
-        ));
+
+    if let Some(resolved) = maybe_text {
+        if resolved.len() > clipboard::MAX_CLIPBOARD_TEXT_BYTES {
+            return Err(format!(
+                "Clipboard text exceeds {} bytes",
+                clipboard::MAX_CLIPBOARD_TEXT_BYTES
+            ));
+        }
+        let byte_size = resolved.len() as u64;
+        let entry = ClipboardEntry {
+            content_type: "text".to_string(),
+            text: resolved,
+            image_base64: None,
+            mime_type: Some("text/plain".to_string()),
+            byte_size,
+            source_device: settings.device_name,
+            updated_at: now_unix_secs(),
+        };
+        *state.clipboard.write().await = Some(entry.clone());
+        state.events.emit_clipboard_updated(&entry);
+        return Ok(entry);
     }
-    let entry = ClipboardEntry {
-        text: resolved,
-        source_device: settings.device_name,
-        updated_at: now_unix_secs(),
-    };
-    *state.clipboard.write().await = Some(entry.clone());
-    state.events.emit_clipboard_updated(&entry);
-    Ok(entry)
+
+    // 3) Fallback to image clipboard if enabled
+    if settings.clipboard_image_sync_enabled {
+        let img = tokio::task::spawn_blocking(move || clipboard::read_system_clipboard_image(max_img_bytes))
+            .await
+            .map_err(|e| format!("Image clipboard read failed: {e}"))?
+            .map_err(|e| e.to_string())?;
+        if let Some(png_bytes) = img {
+            let byte_size = png_bytes.len() as u64;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&png_bytes);
+            let entry = ClipboardEntry {
+                content_type: "image".to_string(),
+                text: String::new(),
+                image_base64: Some(b64),
+                mime_type: Some("image/png".to_string()),
+                byte_size,
+                source_device: settings.device_name,
+                updated_at: now_unix_secs(),
+            };
+            *state.clipboard.write().await = Some(entry.clone());
+            state.events.emit_clipboard_updated(&entry);
+            return Ok(entry);
+        }
+    }
+
+    Err("Windows clipboard has no text or image to share.".to_string())
 }
 
 #[tauri::command]
@@ -317,17 +389,37 @@ pub async fn apply_received_clipboard(state: State<'_, Arc<AppState>>) -> Result
     if !settings.clipboard_sync_enabled {
         return Err("Clipboard Sync is disabled in Settings.".to_string());
     }
-    let text = state
+    let entry = state
         .clipboard
         .read()
         .await
-        .as_ref()
-        .map(|c| c.text.clone())
-        .ok_or_else(|| "No received clipboard text available.".to_string())?;
-    tokio::task::spawn_blocking(move || clipboard::write_system_clipboard_text(&text))
+        .clone()
+        .ok_or_else(|| "No received clipboard content available.".to_string())?;
+
+    if entry.content_type == "image" {
+        if !settings.clipboard_image_sync_enabled {
+            return Err("Image Clipboard Sync is disabled in Settings.".to_string());
+        }
+        let b64 = entry
+            .image_base64
+            .ok_or_else(|| "Received clipboard image payload is empty.".to_string())?;
+        let png_bytes = base64::engine::general_purpose::STANDARD
+            .decode(&b64)
+            .map_err(|e| format!("Invalid clipboard image data: {e}"))?;
+        let max_bytes = settings.clipboard_max_image_bytes.max(64 * 1024) as usize;
+        tokio::task::spawn_blocking(move || {
+            clipboard::write_system_clipboard_image(&png_bytes, max_bytes)
+        })
         .await
-        .map_err(|e| format!("Clipboard write failed: {e}"))?
+        .map_err(|e| format!("Image clipboard write failed: {e}"))?
         .map_err(|e| e.to_string())
+    } else {
+        let text = entry.text;
+        tokio::task::spawn_blocking(move || clipboard::write_system_clipboard_text(&text))
+            .await
+            .map_err(|e| format!("Clipboard write failed: {e}"))?
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[tauri::command]
@@ -452,4 +544,110 @@ pub async fn open_file_location(path: String) -> Result<(), String> {
     {
         Err("Opening file location is only supported on Windows".to_string())
     }
+}
+
+#[tauri::command]
+pub async fn add_sync_rule(
+    state: State<'_, Arc<AppState>>,
+    local_dir: String,
+    remote_label: String,
+    direction: Option<String>,
+) -> Result<Vec<FolderSyncRule>, String> {
+    let local_trimmed = local_dir.trim().to_string();
+    let remote_trimmed = remote_label.trim().to_string();
+    if local_trimmed.is_empty() || remote_trimmed.is_empty() {
+        return Err("Both local folder and remote folder label are required.".to_string());
+    }
+    let rule = FolderSyncRule {
+        rule_id: generate_transfer_id(),
+        local_dir: local_trimmed,
+        remote_label: remote_trimmed,
+        remote_uri: None,
+        direction: direction.unwrap_or_else(|| "android_to_windows".to_string()),
+        enabled: true,
+        paused: false,
+        last_sync_at: None,
+        files_synced: 0,
+        last_error: None,
+    };
+    let rules = state
+        .storage
+        .upsert_sync_rule(rule)
+        .await
+        .map_err(|e| e.to_string())?;
+    state.events.emit_sync_rules_updated(&rules);
+    Ok(rules)
+}
+
+#[tauri::command]
+pub async fn toggle_sync_rule(
+    state: State<'_, Arc<AppState>>,
+    rule_id: String,
+    paused: bool,
+) -> Result<Vec<FolderSyncRule>, String> {
+    let mut rule = state
+        .storage
+        .get_sync_rule(&rule_id)
+        .await
+        .ok_or_else(|| format!("Sync rule '{rule_id}' not found"))?;
+    rule.paused = paused;
+    let rules = state
+        .storage
+        .upsert_sync_rule(rule)
+        .await
+        .map_err(|e| e.to_string())?;
+    state.events.emit_sync_rules_updated(&rules);
+    Ok(rules)
+}
+
+#[tauri::command]
+pub async fn remove_sync_rule(
+    state: State<'_, Arc<AppState>>,
+    rule_id: String,
+) -> Result<Vec<FolderSyncRule>, String> {
+    let rules = state
+        .storage
+        .remove_sync_rule(&rule_id)
+        .await
+        .map_err(|e| e.to_string())?;
+    state.events.emit_sync_rules_updated(&rules);
+    Ok(rules)
+}
+
+#[tauri::command]
+pub async fn trigger_sync_rule(
+    state: State<'_, Arc<AppState>>,
+    rule_id: String,
+) -> Result<FolderSyncRule, String> {
+    let rule = state
+        .storage
+        .get_sync_rule(&rule_id)
+        .await
+        .ok_or_else(|| format!("Sync rule '{rule_id}' not found"))?;
+    if !rule.enabled || rule.paused {
+        return Err("Resume this sync rule before triggering sync.".to_string());
+    }
+    state.events.emit_sync_triggered(&rule);
+    Ok(rule)
+}
+
+#[tauri::command]
+pub async fn open_drop_zone(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("dropzone") {
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        "dropzone",
+        tauri::WebviewUrl::App("index.html#dropzone".into()),
+    )
+    .title("AmrolDrop Quick Drop")
+    .inner_size(300.0, 240.0)
+    .resizable(false)
+    .always_on_top(true)
+    .build()
+    .map_err(|e| format!("Failed to open Quick Drop Zone: {e}"))?;
+    Ok(())
 }

@@ -24,6 +24,7 @@ import {
   X,
 } from "lucide-react";
 import type { TransferDto } from "../types/droplink";
+import { SpeedChart } from "./SpeedChart";
 import {
   calculateProgressPercent,
   formatBytes,
@@ -38,6 +39,7 @@ interface TransferPanelProps {
   isDraggingFiles: boolean;
   isConnected: boolean;
   busyAction: string | null;
+  speedLimitMbPerSec?: number;
   onSelectFiles: () => void;
   onSelectFolder?: () => void;
   onCancelTransfer: (transferId: string) => void;
@@ -76,6 +78,7 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({
   isDraggingFiles,
   isConnected,
   busyAction,
+  speedLimitMbPerSec = 0,
   onSelectFiles,
   onSelectFolder,
   onCancelTransfer,
@@ -173,6 +176,16 @@ export const TransferPanel: React.FC<TransferPanelProps> = ({
           />
         </div>
       )}
+
+      <div className="mt-3">
+        <SpeedChart
+          currentBytesPerSec={transfers
+            .filter((t) => t.status === "transferring")
+            .reduce((acc, t) => acc + (t.speedBytesPerSec || 0), 0)}
+          speedLimitMbPerSec={speedLimitMbPerSec}
+          hasActiveTransfers={transfers.some((t) => t.status === "transferring")}
+        />
+      </div>
 
       {/* Drag and Drop Area */}
       <div

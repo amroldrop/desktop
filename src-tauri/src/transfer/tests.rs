@@ -474,3 +474,40 @@ async fn test_pause_and_resume_preserves_part_and_completes() {
     assert!(done.sha256_verified);
     assert_eq!(std::fs::read(tmp.path().join("pause_me.bin")).unwrap(), payload);
 }
+
+#[tokio::test]
+async fn test_bandwidth_throttling_paces_upload() {
+    let tmp = TempDir::new().unwrap();
+    let mgr = make_manager(&tmp);
+    // Limit to ~0.5 MiB/s (524,288 bytes/s); 200 KiB should take >= ~300 ms
+    mgr.update_speed_limit_mb_per_sec(0.5).await;
+
+    let payload = vec![7u8; 200 * 1024];
+    let created = mgr
+        .create_api_transfer(CreateTransferRequest {
+            file_name: "throttled.bin".into(),
+            file_size: payload.len() as u64,
+            direction: Some(ApiTransferDirection::Upload),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let chunks: Vec<Result<Bytes, Infallible>> = payload
+        .chunks(32 * 1024)
+        .map(|c| Ok(Bytes::copy_from_slice(c)))
+        .collect();
+    let start = std::time::Instant::now();
+    let done = mgr
+        .handle_upload_stream(&created.transfer_id, stream::iter(chunks), None, 0)
+        .await
+        .unwrap();
+    let elapsed = start.elapsed();
+
+    assert_eq!(done.status, TransferStatus::Completed);
+    assert!(
+        elapsed.as_millis() >= 250,
+        "Expected throttled upload to take >= 250ms, took {}ms",
+        elapsed.as_millis()
+    );
+}

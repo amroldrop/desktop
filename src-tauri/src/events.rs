@@ -5,8 +5,9 @@ use tauri::Emitter;
 use tokio::sync::broadcast;
 
 use crate::types::{
-    now_unix_secs, ApiDeviceInfo, ClipboardEntry, HotspotStatus, LifecycleState, PairingSessionInfo,
-    SharedLinkEntry, TransferDto, TransferItem, TrustedDeviceInfo, WsEventEnvelope,
+    now_unix_secs, ApiDeviceInfo, ClipboardEntry, FolderSyncRule, HotspotStatus, LifecycleState,
+    PairingSessionInfo, SharedLinkEntry, TransferDto, TransferItem, TrustedDeviceInfo,
+    WsEventEnvelope,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -153,5 +154,15 @@ impl EventHub {
     pub fn emit_link_shared(&self, entry: &SharedLinkEntry) {
         self.emit_tauri("droplink://link-shared", entry.clone());
         self.emit_ws("link_shared", entry.clone());
+    }
+
+    pub fn emit_sync_rules_updated(&self, rules: &[FolderSyncRule]) {
+        self.emit_tauri("droplink://sync-rules-updated", rules.to_vec());
+        self.emit_ws("sync_rules_updated", serde_json::json!({ "rules": rules }));
+    }
+
+    pub fn emit_sync_triggered(&self, rule: &FolderSyncRule) {
+        self.emit_tauri("droplink://sync-triggered", rule.clone());
+        self.emit_ws("sync_triggered", rule.clone());
     }
 }

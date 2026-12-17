@@ -198,7 +198,8 @@ describe("DashboardPage", () => {
 
     render(<DashboardPage />);
     expect(await screen.findByText("archive.zip")).toBeInTheDocument();
-    expect(screen.getByText("20.0 MB/s")).toBeInTheDocument();
+    expect(screen.getAllByText("20.0 MB/s").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByTestId("speed-chart")).toBeInTheDocument();
     expect(screen.getByText("ETA 3s")).toBeInTheDocument();
     expect(screen.getByText("Connection interrupted")).toBeInTheDocument();
 

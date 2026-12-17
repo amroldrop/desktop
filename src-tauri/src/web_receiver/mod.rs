@@ -140,6 +140,7 @@ pub async fn receiver_upload_handler(
             relative_path: None,
             batch_id: None,
             priority: None,
+            rule_id: None,
         })
         .await?;
 

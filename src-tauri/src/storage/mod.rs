@@ -44,9 +44,13 @@ impl Default for AppSettings {
             device_name: default_device_name(),
             theme: ThemeMode::System,
             clipboard_sync_enabled: false,
+            clipboard_image_sync_enabled: false,
+            clipboard_max_image_bytes: crate::types::default_max_clipboard_image_bytes(),
             notifications_enabled: true,
             web_receiver_enabled: false,
             collision_policy: CollisionPolicy::Rename,
+            speed_limit_mb_per_sec: 0.0,
+            context_menu_enabled: false,
         }
     }
 }
@@ -291,6 +295,36 @@ impl StorageManager {
         Self::write_json_atomic(&self.sync_rules_path, &rules).await?;
         *self.sync_rules.write().await = rules;
         Ok(())
+    }
+
+    pub async fn upsert_sync_rule(
+        &self,
+        rule: FolderSyncRule,
+    ) -> Result<Vec<FolderSyncRule>, DropLinkError> {
+        let mut rules = self.sync_rules.read().await.clone();
+        if let Some(existing) = rules.iter_mut().find(|r| r.rule_id == rule.rule_id) {
+            *existing = rule;
+        } else {
+            rules.push(rule);
+        }
+        self.save_sync_rules(rules.clone()).await?;
+        Ok(rules)
+    }
+
+    pub async fn remove_sync_rule(&self, rule_id: &str) -> Result<Vec<FolderSyncRule>, DropLinkError> {
+        let mut rules = self.sync_rules.read().await.clone();
+        rules.retain(|r| r.rule_id != rule_id);
+        self.save_sync_rules(rules.clone()).await?;
+        Ok(rules)
+    }
+
+    pub async fn get_sync_rule(&self, rule_id: &str) -> Option<FolderSyncRule> {
+        self.sync_rules
+            .read()
+            .await
+            .iter()
+            .find(|r| r.rule_id == rule_id)
+            .cloned()
     }
 
     async fn write_json_atomic<T: serde::Serialize + ?Sized>(

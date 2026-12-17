@@ -356,6 +356,7 @@ async fn real_interface_binding_hotspot_diagnostics_and_multi_mb_speed() {
     let base_url = format!("https://{target_host}:{}", srv.port);
     let tls_cfg = common::build_pinned_tls_config(&fingerprint);
     let client = reqwest::Client::builder()
+        .no_proxy()
         .use_preconfigured_tls(tls_cfg)
         .build()
         .expect("pinned reqwest client");
@@ -518,6 +519,79 @@ async fn ecosystem_clipboard_links_and_web_receiver_permissions() {
     let reloaded = droplink_lib::storage::StorageManager::load_from_dir(temp.path().join("data")).unwrap();
     let hist = reloaded.get_history().await;
     assert!(hist.iter().any(|h| h.file_name == "browser_note.txt"));
+
+    // 5. Image clipboard respects opt-in flag and size cap
+    let img_disabled = client
+        .post(format!("{base_url}/api/v1/clipboard"))
+        .bearer_auth(&auth_token)
+        .json(&json!({
+            "content_type": "image",
+            "image_base64": "iVBORw0KGgo=",
+            "mime_type": "image/png"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(img_disabled.status(), 403);
+
+    // 6. Folder sync rules CRUD + manifest scanning + trigger
+    let sync_dir = temp.path().join("sync_camera");
+    std::fs::create_dir_all(&sync_dir).unwrap();
+    std::fs::write(sync_dir.join("IMG_001.jpg"), b"camera-bytes").unwrap();
+
+    let add_rule = client
+        .post(format!("{base_url}/api/v1/sync/rules"))
+        .bearer_auth(&auth_token)
+        .json(&json!({
+            "local_dir": sync_dir.to_string_lossy(),
+            "remote_label": "DCIM/Camera",
+            "direction": "android_to_windows"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(add_rule.status(), 200);
+    let rules_json: Value = add_rule.json().await.unwrap();
+    let rule_id = rules_json["rules"][0]["ruleId"].as_str().unwrap().to_string();
+
+    let manifest_res = client
+        .get(format!("{base_url}/api/v1/sync/manifest?rule_id={rule_id}"))
+        .bearer_auth(&auth_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(manifest_res.status(), 200);
+    let manifest_json: Value = manifest_res.json().await.unwrap();
+    assert_eq!(manifest_json["files"].as_array().unwrap().len(), 1);
+    assert_eq!(manifest_json["files"][0]["relativePath"], "IMG_001.jpg");
+
+    let pause_res = client
+        .post(format!("{base_url}/api/v1/sync/rules/{rule_id}/toggle"))
+        .bearer_auth(&auth_token)
+        .json(&json!({ "paused": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pause_res.status(), 200);
+
+    // Triggering a paused rule returns 409 Conflict
+    let trig_paused = client
+        .post(format!("{base_url}/api/v1/sync/rules/{rule_id}/trigger"))
+        .bearer_auth(&auth_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(trig_paused.status(), 409);
+
+    let del_res = client
+        .delete(format!("{base_url}/api/v1/sync/rules/{rule_id}"))
+        .bearer_auth(&auth_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_res.status(), 200);
+    let after_del: Value = del_res.json().await.unwrap();
+    assert!(after_del["rules"].as_array().unwrap().is_empty());
 
     assert!(!state.stop_server().await.running);
 }

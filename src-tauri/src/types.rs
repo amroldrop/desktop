@@ -283,6 +283,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_clipboard_text_type() -> String {
+    "text".to_string()
+}
+
+pub fn default_max_clipboard_image_bytes() -> u64 {
+    10 * 1024 * 1024
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -293,18 +301,37 @@ pub struct AppSettings {
     pub theme: ThemeMode,
     #[serde(default)]
     pub clipboard_sync_enabled: bool,
+    #[serde(default)]
+    pub clipboard_image_sync_enabled: bool,
+    #[serde(default = "default_max_clipboard_image_bytes")]
+    pub clipboard_max_image_bytes: u64,
     #[serde(default = "default_true")]
     pub notifications_enabled: bool,
     #[serde(default)]
     pub web_receiver_enabled: bool,
     #[serde(default)]
     pub collision_policy: CollisionPolicy,
+    /// Optional bandwidth throttle in MB/s (0.0 = unlimited).
+    #[serde(default)]
+    pub speed_limit_mb_per_sec: f64,
+    /// Windows Explorer "Send with AmrolDrop" right-click menu registration state.
+    #[serde(default)]
+    pub context_menu_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardEntry {
+    #[serde(default = "default_clipboard_text_type")]
+    pub content_type: String,
+    #[serde(default)]
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
+    #[serde(default)]
+    pub byte_size: u64,
     pub source_device: String,
     pub updated_at: u64,
 }
@@ -333,9 +360,25 @@ pub struct FolderSyncRule {
     pub rule_id: String,
     pub local_dir: String,
     pub remote_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_uri: Option<String>,
     pub direction: String,
     pub enabled: bool,
+    #[serde(default)]
+    pub paused: bool,
     pub last_sync_at: Option<u64>,
+    #[serde(default)]
+    pub files_synced: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncManifestFileEntry {
+    pub relative_path: String,
+    pub file_size: u64,
+    pub modified_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

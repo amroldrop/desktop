@@ -47,6 +47,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [clipboardSyncEnabled, setClipboardSyncEnabled] = useState(
     Boolean(settings.clipboardSyncEnabled),
   );
+  const [clipboardImageSyncEnabled, setClipboardImageSyncEnabled] = useState(
+    Boolean(settings.clipboardImageSyncEnabled),
+  );
+  const [clipboardMaxImageMb, setClipboardMaxImageMb] = useState(
+    Math.max(1, Math.round((settings.clipboardMaxImageBytes ?? 10 * 1024 * 1024) / (1024 * 1024))),
+  );
   const [notificationsEnabled, setNotificationsEnabled] = useState(
     settings.notificationsEnabled !== false,
   );
@@ -55,6 +61,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   );
   const [collisionPolicy, setCollisionPolicy] = useState<CollisionPolicy>(
     settings.collisionPolicy ?? "rename",
+  );
+  const [speedLimitMbPerSec, setSpeedLimitMbPerSec] = useState<number>(
+    settings.speedLimitMbPerSec ?? 0,
+  );
+  const [contextMenuEnabled, setContextMenuEnabled] = useState<boolean>(
+    Boolean(settings.contextMenuEnabled),
   );
   const [validationError, setValidationError] = useState<string | null>(null);
 
@@ -66,9 +78,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setDeviceName(settings.deviceName);
     setSelectedTheme(theme);
     setClipboardSyncEnabled(Boolean(settings.clipboardSyncEnabled));
+    setClipboardImageSyncEnabled(Boolean(settings.clipboardImageSyncEnabled));
+    setClipboardMaxImageMb(
+      Math.max(1, Math.round((settings.clipboardMaxImageBytes ?? 10 * 1024 * 1024) / (1024 * 1024))),
+    );
     setNotificationsEnabled(settings.notificationsEnabled !== false);
     setWebReceiverEnabled(Boolean(settings.webReceiverEnabled));
     setCollisionPolicy(settings.collisionPolicy ?? "rename");
+    setSpeedLimitMbPerSec(settings.speedLimitMbPerSec ?? 0);
+    setContextMenuEnabled(Boolean(settings.contextMenuEnabled));
     setValidationError(null);
   }, [open, settings, theme]);
 
@@ -121,9 +139,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       deviceName: deviceName.trim(),
       theme: selectedTheme,
       clipboardSyncEnabled,
+      clipboardImageSyncEnabled,
+      clipboardMaxImageBytes: Math.max(1, Math.round(Number(clipboardMaxImageMb))) * 1024 * 1024,
       notificationsEnabled,
       webReceiverEnabled,
       collisionPolicy,
+      speedLimitMbPerSec: Math.max(0, Number(speedLimitMbPerSec) || 0),
+      contextMenuEnabled,
     });
 
     if (saved) {
@@ -289,6 +311,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div>
+              <label htmlFor="speed-limit" className="block text-xs font-medium text-ink">
+                Bandwidth Limit (MB/s, 0 = unlimited)
+              </label>
+              <input
+                id="speed-limit"
+                type="number"
+                min={0}
+                max={10000}
+                step={0.5}
+                value={speedLimitMbPerSec}
+                onChange={(e) => setSpeedLimitMbPerSec(Number(e.target.value))}
+                className="mt-1.5 w-full rounded-xl border border-border bg-surface px-3 py-2 font-mono text-xs text-ink outline-none focus:border-accent"
+              />
+            </div>
+
+            <div>
+              <label htmlFor="clipboard-max-img" className="block text-xs font-medium text-ink">
+                Max Image Clipboard Size (MiB)
+              </label>
+              <input
+                id="clipboard-max-img"
+                type="number"
+                min={1}
+                max={50}
+                value={clipboardMaxImageMb}
+                onChange={(e) => setClipboardMaxImageMb(Number(e.target.value))}
+                className="mt-1.5 w-full rounded-xl border border-border bg-surface px-3 py-2 font-mono text-xs text-ink outline-none focus:border-accent"
+              />
+            </div>
+          </div>
+
           {/* Ecosystem & Privacy Controls */}
           <div className="space-y-2.5 border-t border-border pt-4">
             <h3 className="text-xs font-medium text-ink">Ecosystem &amp; Privacy</h3>
@@ -298,6 +353,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 type="checkbox"
                 checked={clipboardSyncEnabled}
                 onChange={(e) => setClipboardSyncEnabled(e.target.checked)}
+              />
+            </label>
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface px-3 py-2 text-xs">
+              <span className="text-ink">Allow Image &amp; Screenshot Clipboard Sync</span>
+              <input
+                type="checkbox"
+                disabled={!clipboardSyncEnabled}
+                checked={clipboardImageSyncEnabled}
+                onChange={(e) => setClipboardImageSyncEnabled(e.target.checked)}
+              />
+            </label>
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface px-3 py-2 text-xs">
+              <span className="text-ink">Add &ldquo;Send with AmrolDrop&rdquo; to Windows Explorer Menu</span>
+              <input
+                type="checkbox"
+                checked={contextMenuEnabled}
+                onChange={(e) => setContextMenuEnabled(e.target.checked)}
               />
             </label>
             <label className="flex items-center justify-between gap-3 rounded-xl border border-border bg-surface px-3 py-2 text-xs">

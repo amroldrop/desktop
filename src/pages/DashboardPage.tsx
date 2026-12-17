@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
-import { AlertCircle, X } from "lucide-react";
+import { AlertCircle, ArrowUpCircle, X } from "lucide-react";
+import { check } from "@tauri-apps/plugin-updater";
+import { isTauriRuntime } from "../services/tauriApi";
 import { ConnectedDeviceCard } from "../components/ConnectedDeviceCard";
 import { ConnectionStrip } from "../components/ConnectionStrip";
 import { EcosystemPanel } from "../components/EcosystemPanel";
@@ -43,11 +45,45 @@ export const DashboardPage: React.FC = () => {
     shareLink,
     regenerateWebReceiverPin,
     exportDiagnosticsReport,
+    addSyncRule,
+    toggleSyncRule,
+    removeSyncRule,
+    triggerSyncRule,
+    openDropZone,
   } = useDropLink();
 
   const { theme, resolvedTheme, setTheme, toggleTheme } = useTheme(state?.settings.theme);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [showQrWhileConnected, setShowQrWhileConnected] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<{ version: string; install: () => Promise<void> } | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    void check()
+      .then((update) => {
+        if (active && update?.available) {
+          setAvailableUpdate({
+            version: update.version,
+            install: async () => {
+              setInstallingUpdate(true);
+              try {
+                await update.downloadAndInstall();
+              } finally {
+                if (active) setInstallingUpdate(false);
+              }
+            },
+          });
+        }
+      })
+      .catch(() => {
+        // Offline or updater pubkey not configured yet — stay silent.
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const isConnected =
     state?.connectedDevice !== null &&
@@ -83,6 +119,35 @@ export const DashboardPage: React.FC = () => {
       />
 
       <main className="mx-auto w-full max-w-5xl flex-1 space-y-5 px-5 py-6">
+        {availableUpdate && (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-accent/30 bg-accent-soft/60 px-4 py-2.5 text-xs text-ink">
+            <div className="flex items-center gap-2">
+              <ArrowUpCircle className="h-4 w-4 text-accent" />
+              <span>
+                AmrolDrop <strong>v{availableUpdate.version}</strong> is available.
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={installingUpdate}
+                onClick={() => void availableUpdate.install()}
+                className="rounded-lg bg-accent px-2.5 py-1 text-[11px] font-medium text-white hover:bg-accent-hover disabled:opacity-50"
+              >
+                {installingUpdate ? "Installing…" : "Update Now"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAvailableUpdate(null)}
+                aria-label="Dismiss update"
+                className="rounded-md p-0.5 text-ink-muted hover:text-ink"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {errorBanner && (
           <div
             role="alert"
@@ -157,6 +222,7 @@ export const DashboardPage: React.FC = () => {
           isDraggingFiles={isDraggingFiles}
           isConnected={Boolean(isConnected)}
           busyAction={busyAction}
+          speedLimitMbPerSec={state.settings.speedLimitMbPerSec ?? 0}
           onSelectFiles={() => void selectAndQueueFiles()}
           onSelectFolder={() => void selectAndQueueFolder()}
           onCancelTransfer={(id) => void cancelTransfer(id)}
@@ -171,17 +237,24 @@ export const DashboardPage: React.FC = () => {
 
         <EcosystemPanel
           clipboardEnabled={Boolean(state.settings.clipboardSyncEnabled)}
+          clipboardImageEnabled={Boolean(state.settings.clipboardImageSyncEnabled)}
           clipboard={state.clipboard ?? null}
           sharedLinks={state.sharedLinks ?? []}
           webReceiver={
             state.webReceiver ?? { enabled: false, url: null, pin: null }
           }
+          syncRules={state.syncRules ?? []}
           busyAction={busyAction}
           onSyncClipboard={syncClipboard}
           onApplyClipboard={applyReceivedClipboard}
           onShareLink={shareLink}
           onRegenerateWebPin={regenerateWebReceiverPin}
           onExportDiagnostics={exportDiagnosticsReport}
+          onAddSyncRule={addSyncRule}
+          onToggleSyncRule={toggleSyncRule}
+          onRemoveSyncRule={removeSyncRule}
+          onTriggerSyncRule={triggerSyncRule}
+          onOpenDropZone={openDropZone}
         />
       </main>
 

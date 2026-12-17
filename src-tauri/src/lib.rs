@@ -1,5 +1,6 @@
 pub mod clipboard;
 pub mod commands;
+pub mod context_menu;
 pub mod error;
 pub mod events;
 pub mod hotspot;
@@ -8,6 +9,7 @@ pub mod pairing;
 pub mod security;
 pub mod server;
 pub mod storage;
+pub mod sync;
 pub mod transfer;
 pub mod types;
 pub mod web_receiver;
@@ -34,6 +36,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let state = AppState::initialize_default()
                 .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
@@ -41,32 +44,61 @@ pub fn run() {
             state.events.attach_app_handle(app.handle().clone());
             app.manage(Arc::clone(&state));
 
-            if let Ok(show_item) = MenuItem::with_id(app, "show", "Show AmrolDrop", true, None::<&str>) {
-                if let Ok(quit_item) = MenuItem::with_id(app, "quit", "Quit AmrolDrop", true, None::<&str>) {
-                    if let Ok(menu) = Menu::with_items(app, &[&show_item, &quit_item]) {
-                        let _ = TrayIconBuilder::new()
-                            .menu(&menu)
-                            .tooltip("AmrolDrop — Local Wireless Transfer")
-                            .on_menu_event(|app_handle, event| match event.id.as_ref() {
-                                "show" => {
-                                    if let Some(win) = app_handle.get_webview_window("main") {
-                                        let _ = win.show();
-                                        let _ = win.set_focus();
-                                    }
+            if let (Ok(show_item), Ok(dropzone_item), Ok(quit_item)) = (
+                MenuItem::with_id(app, "show", "Show AmrolDrop", true, None::<&str>),
+                MenuItem::with_id(app, "dropzone", "Quick Drop Zone", true, None::<&str>),
+                MenuItem::with_id(app, "quit", "Quit AmrolDrop", true, None::<&str>),
+            ) {
+                if let Ok(menu) = Menu::with_items(app, &[&show_item, &dropzone_item, &quit_item]) {
+                    let _ = TrayIconBuilder::new()
+                        .menu(&menu)
+                        .tooltip("AmrolDrop — Local Wireless Transfer")
+                        .on_menu_event(|app_handle, event| match event.id.as_ref() {
+                            "show" => {
+                                if let Some(win) = app_handle.get_webview_window("main") {
+                                    let _ = win.show();
+                                    let _ = win.set_focus();
                                 }
-                                "quit" => {
-                                    app_handle.exit(0);
+                            }
+                            "dropzone" => {
+                                if let Some(win) = app_handle.get_webview_window("dropzone") {
+                                    let _ = win.show();
+                                    let _ = win.set_focus();
+                                } else {
+                                    let _ = tauri::WebviewWindowBuilder::new(
+                                        app_handle,
+                                        "dropzone",
+                                        tauri::WebviewUrl::App("index.html#dropzone".into()),
+                                    )
+                                    .title("AmrolDrop Quick Drop")
+                                    .inner_size(300.0, 240.0)
+                                    .resizable(false)
+                                    .always_on_top(true)
+                                    .build();
                                 }
-                                _ => {}
-                            })
-                            .build(app);
-                    }
+                            }
+                            "quit" => {
+                                app_handle.exit(0);
+                            }
+                            _ => {}
+                        })
+                        .build(app);
                 }
             }
 
+            let cli_paths = context_menu::parse_send_cli_args(std::env::args());
             let startup_state = Arc::clone(&state);
             tauri::async_runtime::spawn(async move {
                 let settings = startup_state.storage.get_settings().await;
+                startup_state
+                    .transfers
+                    .update_speed_limit_mb_per_sec(settings.speed_limit_mb_per_sec)
+                    .await;
+                if !cli_paths.is_empty() {
+                    if let Err(err) = startup_state.transfers.queue_desktop_files(cli_paths).await {
+                        tracing::warn!("Failed to queue CLI --send files: {err}");
+                    }
+                }
                 let removed = transfer::cleanup_stale_part_files(
                     PathBuf::from(settings.destination_dir),
                     Duration::from_secs(24 * 3600),
@@ -141,6 +173,11 @@ pub fn run() {
             commands::share_link_to_devices,
             commands::regenerate_web_receiver_pin,
             commands::save_sync_rules,
+            commands::add_sync_rule,
+            commands::toggle_sync_rule,
+            commands::remove_sync_rule,
+            commands::trigger_sync_rule,
+            commands::open_drop_zone,
             commands::export_diagnostics_report,
         ])
         .run(tauri::generate_context!())

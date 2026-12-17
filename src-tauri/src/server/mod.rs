@@ -61,6 +61,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(auth_handlers::get_clipboard_handler)
                 .post(auth_handlers::post_clipboard_handler),
         )
+        .layer(DefaultBodyLimit::max(16 * 1024 * 1024))
         .route(
             "/api/v1/links",
             get(auth_handlers::list_links_handler).post(auth_handlers::post_link_handler),
@@ -68,6 +69,26 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/sync/manifest",
             get(auth_handlers::get_sync_manifest_handler),
+        )
+        .route(
+            "/api/v1/sync/rules",
+            post(auth_handlers::upsert_sync_rule_handler),
+        )
+        .route(
+            "/api/v1/sync/rules/{id}",
+            delete(auth_handlers::delete_sync_rule_handler),
+        )
+        .route(
+            "/api/v1/sync/rules/{id}/toggle",
+            post(auth_handlers::toggle_sync_rule_handler),
+        )
+        .route(
+            "/api/v1/sync/rules/{id}/trigger",
+            post(auth_handlers::trigger_sync_rule_handler),
+        )
+        .route(
+            "/api/v1/sync/rules/{id}/complete",
+            post(auth_handlers::complete_sync_rule_handler),
         )
         // Protected transfers
         .route(

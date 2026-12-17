@@ -30,6 +30,7 @@ export const TAURI_EVENTS = {
   SERVER_ERROR: "droplink://server-error",
   CLIPBOARD_UPDATED: "droplink://clipboard-updated",
   LINK_SHARED: "droplink://link-shared",
+  SYNC_RULES_UPDATED: "droplink://sync-rules-updated",
 } as const;
 
 export function isTauriRuntime(): boolean {
@@ -136,8 +137,11 @@ export const tauriApi = {
     return invoke<void>("open_file_location", { path });
   },
 
-  syncClipboardToDevices(text?: string): Promise<ClipboardEntry> {
-    return invoke<ClipboardEntry>("sync_clipboard_to_devices", { text: text ?? null });
+  syncClipboardToDevices(text?: string, preferImage?: boolean): Promise<ClipboardEntry> {
+    return invoke<ClipboardEntry>("sync_clipboard_to_devices", {
+      text: text ?? null,
+      preferImage: preferImage ?? false,
+    });
   },
 
   applyReceivedClipboard(): Promise<void> {
@@ -154,6 +158,30 @@ export const tauriApi = {
 
   saveSyncRules(rules: FolderSyncRule[]): Promise<FolderSyncRule[]> {
     return invoke<FolderSyncRule[]>("save_sync_rules", { rules });
+  },
+
+  addSyncRule(localDir: string, remoteLabel: string, direction?: string): Promise<FolderSyncRule[]> {
+    return invoke<FolderSyncRule[]>("add_sync_rule", {
+      localDir,
+      remoteLabel,
+      direction: direction ?? "android_to_windows",
+    });
+  },
+
+  toggleSyncRule(ruleId: string, paused: boolean): Promise<FolderSyncRule[]> {
+    return invoke<FolderSyncRule[]>("toggle_sync_rule", { ruleId, paused });
+  },
+
+  removeSyncRule(ruleId: string): Promise<FolderSyncRule[]> {
+    return invoke<FolderSyncRule[]>("remove_sync_rule", { ruleId });
+  },
+
+  triggerSyncRule(ruleId: string): Promise<FolderSyncRule> {
+    return invoke<FolderSyncRule>("trigger_sync_rule", { ruleId });
+  },
+
+  openDropZone(): Promise<void> {
+    return invoke<void>("open_drop_zone");
   },
 
   exportDiagnosticsReport(): Promise<string> {
@@ -223,6 +251,10 @@ export const tauriApi = {
 
   onClipboardUpdated(handler: (payload: ClipboardEntry) => void): Promise<UnlistenFn> {
     return listen<ClipboardEntry>(TAURI_EVENTS.CLIPBOARD_UPDATED, (e) => handler(e.payload));
+  },
+
+  onSyncRulesUpdated(handler: (payload: FolderSyncRule[]) => void): Promise<UnlistenFn> {
+    return listen<FolderSyncRule[]>(TAURI_EVENTS.SYNC_RULES_UPDATED, (e) => handler(e.payload));
   },
 
   onLinkShared(handler: (payload: SharedLinkEntry) => void): Promise<UnlistenFn> {
