@@ -58,7 +58,7 @@ pub async fn start_hotspot(state: State<'_, Arc<AppState>>) -> Result<HotspotSta
                     .set_lifecycle_state(LifecycleState::HotspotReady)
                     .await;
             } else if server_running && state.connected_device_id().await.is_none() {
-                let _ = state.refresh_pairing_host_if_changed().await;
+                let _ = state.regenerate_pairing_session().await;
             }
             Ok(status)
         }
