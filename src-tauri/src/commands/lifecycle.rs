@@ -75,9 +75,16 @@ impl AppState {
         *self.tls_identity.write().await = Some(tls);
         *self.server.write().await = Some(running);
 
+        let hs = crate::hotspot::get_hotspot_status().await;
+        let (ssid, passphrase) = if hs.is_enabled {
+            (hs.ssid, hs.passphrase)
+        } else {
+            (None, None)
+        };
+
         let session = self
             .pairing
-            .create_session(host, actual_port, fingerprint, settings.device_name)
+            .create_session(host, actual_port, fingerprint, settings.device_name, ssid, passphrase)
             .await?;
         self.events.emit_session_updated(Some(&session));
 
@@ -133,9 +140,16 @@ impl AppState {
             .fingerprint
             .ok_or_else(|| DropLinkError::Internal("Missing server TLS fingerprint".into()))?;
 
+        let hs = crate::hotspot::get_hotspot_status().await;
+        let (ssid, passphrase) = if hs.is_enabled {
+            (hs.ssid, hs.passphrase)
+        } else {
+            (None, None)
+        };
+
         let session = self
             .pairing
-            .create_session(host, srv.port, fingerprint, settings.device_name)
+            .create_session(host, srv.port, fingerprint, settings.device_name, ssid, passphrase)
             .await?;
         self.events.emit_session_updated(Some(&session));
 

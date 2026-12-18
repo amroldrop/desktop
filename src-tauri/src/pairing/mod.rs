@@ -26,6 +26,8 @@ pub struct ActivePairingSession {
     pub fingerprint: String,
     pub device_name: String,
     pub expires_at: u64,
+    pub ssid: Option<String>,
+    pub passphrase: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -73,6 +75,8 @@ impl PairingManager {
         port: u16,
         fingerprint: String,
         device_name: String,
+        ssid: Option<String>,
+        passphrase: Option<String>,
     ) -> Result<PairingSessionInfo, DropLinkError> {
         let now = now_unix_secs();
         let session = ActivePairingSession {
@@ -84,6 +88,8 @@ impl PairingManager {
             fingerprint,
             device_name,
             expires_at: now + self.ttl_secs,
+            ssid,
+            passphrase,
         };
 
         let info = build_pairing_session_info(&session)?;
@@ -273,6 +279,8 @@ pub fn build_pairing_session_info(
         fingerprint: session.fingerprint.clone(),
         device_name: session.device_name.clone(),
         expires_at: session.expires_at,
+        ssid: session.ssid.clone(),
+        passphrase: session.passphrase.clone(),
     };
 
     let qr_payload_json = serde_json::to_string(&payload)?;

@@ -127,6 +127,9 @@ pub fn run() {
                     tokio::time::sleep(delay).await;
 
                     let current = hotspot::get_hotspot_status().await;
+                    let hotspot_creds_changed = current.is_enabled != prev_hotspot.is_enabled
+                        || current.ssid != prev_hotspot.ssid
+                        || current.passphrase != prev_hotspot.passphrase;
                     if current.state != prev_hotspot.state
                         || current.is_enabled != prev_hotspot.is_enabled
                         || current.client_count != prev_hotspot.client_count
@@ -136,7 +139,11 @@ pub fn run() {
                         prev_hotspot = current;
                     }
                     if startup_state.connected_device_id().await.is_none() {
-                        let _ = startup_state.refresh_pairing_host_if_changed().await;
+                        if hotspot_creds_changed {
+                            let _ = startup_state.regenerate_pairing_session().await;
+                        } else {
+                            let _ = startup_state.refresh_pairing_host_if_changed().await;
+                        }
                     }
                 }
             });
