@@ -20,6 +20,8 @@ interface SettingsModalProps {
   trustedDevices: TrustedDeviceInfo[];
   theme: ThemeMode;
   busyAction: string | null;
+  availableUpdate?: { version: string; install: () => Promise<void> } | null;
+  onCheckForUpdates?: () => Promise<string>;
   onClose: () => void;
   onSaveSettings: (next: AppSettings) => Promise<boolean>;
   onRevokeDevice: (deviceId: string) => Promise<void>;
@@ -32,11 +34,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   trustedDevices,
   theme,
   busyAction,
+  availableUpdate,
+  onCheckForUpdates,
   onClose,
   onSaveSettings,
   onRevokeDevice,
   onChangeTheme,
 }) => {
+  const [updateStatus, setUpdateStatus] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [destinationDir, setDestinationDir] = useState(settings.destinationDir);
   const [maxFileSizeMb, setMaxFileSizeMb] = useState(
     Math.max(1, Math.round(settings.maxFileSizeBytes / (1024 * 1024))),
@@ -438,6 +444,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 ))}
               </div>
             )}
+          </div>
+
+          <div className="border-t border-border pt-4">
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-xs font-medium text-ink">Application Updates</h3>
+                <p className="mt-0.5 text-[11px] text-ink-muted">
+                  {availableUpdate
+                    ? `Version v${availableUpdate.version} is ready to install.`
+                    : updateStatus ?? "Check GitHub Releases for newer AmrolDrop Desktop builds."}
+                </p>
+              </div>
+              {availableUpdate ? (
+                <button
+                  type="button"
+                  onClick={() => void availableUpdate.install()}
+                  className="rounded-xl bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent-hover"
+                >
+                  Update Now
+                </button>
+              ) : (
+                onCheckForUpdates && (
+                  <button
+                    type="button"
+                    disabled={checkingUpdate}
+                    onClick={() => {
+                      setCheckingUpdate(true);
+                      void onCheckForUpdates()
+                        .then((msg) => setUpdateStatus(msg))
+                        .finally(() => setCheckingUpdate(false));
+                    }}
+                    className="rounded-xl border border-border bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface-subtle disabled:opacity-50"
+                  >
+                    {checkingUpdate ? "Checking…" : "Check for Updates"}
+                  </button>
+                )
+              )}
+            </div>
           </div>
 
           <div className="flex items-center justify-end gap-2 border-t border-border pt-4">

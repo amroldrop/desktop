@@ -51,17 +51,41 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Build Tauri release bundles
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         run: npm run tauri build
 
-      - name: Collect release artifacts and compute SHA256SUMS.txt
+      - name: Collect release artifacts, updater manifest, and SHA256SUMS.txt
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           Copy-Item "src-tauri/target/release/bundle/msi/*.msi" "release-assets/"
           Copy-Item "src-tauri/target/release/bundle/nsis/*-setup.exe" "release-assets/"
           Copy-Item "src-tauri/target/release/droplink.exe" "release-assets/"
+          Copy-Item "src-tauri/target/release/bundle/nsis/*.sig" "release-assets/" -ErrorAction SilentlyContinue
+          Copy-Item "src-tauri/target/release/bundle/msi/*.sig" "release-assets/" -ErrorAction SilentlyContinue
 
-          $sums = Get-ChildItem "release-assets/*" -File | Sort-Object Name | ForEach-Object {
+          $tag = "${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}"
+          $ver = $tag.TrimStart("v")
+          $setupExe = Get-ChildItem "release-assets/*-setup.exe" | Select-Object -First 1
+          $setupSig = Get-Item "$($setupExe.FullName).sig" -ErrorAction SilentlyContinue
+          if ($setupExe -and $setupSig) {
+            $sigText = (Get-Content $setupSig.FullName -Raw).Trim()
+            $manifest = @{
+              version = $ver
+              notes = "AmrolDrop Desktop $tag"
+              pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+              platforms = @{
+                "windows-x86_64" = @{
+                  signature = $sigText
+                  url = "https://github.com/amroldrop/desktop/releases/download/$tag/$($setupExe.Name)"
+                }
+              }
+            } | ConvertTo-Json -Depth 4
+            $manifest | Set-Content -Path "release-assets/latest.json" -Encoding utf8
+          }
+
+          $sums = Get-ChildItem "release-assets/*" -File | Where-Object { $_.Name -ne "SHA256SUMS.txt" } | Sort-Object Name | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$hash  $($_.Name)"
           }

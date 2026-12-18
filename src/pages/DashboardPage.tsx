@@ -58,6 +58,32 @@ export const DashboardPage: React.FC = () => {
   const [availableUpdate, setAvailableUpdate] = useState<{ version: string; install: () => Promise<void> } | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
 
+  const checkForUpdates = async (): Promise<string> => {
+    if (!isTauriRuntime()) {
+      return "Update check is only available in the desktop app.";
+    }
+    try {
+      const update = await check();
+      if (update?.available) {
+        setAvailableUpdate({
+          version: update.version,
+          install: async () => {
+            setInstallingUpdate(true);
+            try {
+              await update.downloadAndInstall();
+            } finally {
+              setInstallingUpdate(false);
+            }
+          },
+        });
+        return `Update v${update.version} available.`;
+      }
+      return "You are on the latest version.";
+    } catch {
+      return "Unable to reach GitHub Releases (offline or no signed manifest).";
+    }
+  };
+
   useEffect(() => {
     if (!isTauriRuntime()) return;
     let active = true;
@@ -264,6 +290,8 @@ export const DashboardPage: React.FC = () => {
         trustedDevices={state.trustedDevices}
         theme={theme}
         busyAction={busyAction}
+        availableUpdate={availableUpdate}
+        onCheckForUpdates={checkForUpdates}
         onClose={() => setSettingsOpen(false)}
         onSaveSettings={saveSettings}
         onRevokeDevice={revokeDevice}
